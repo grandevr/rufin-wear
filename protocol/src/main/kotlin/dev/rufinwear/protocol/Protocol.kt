@@ -1,0 +1,197 @@
+@file:OptIn(ExperimentalSerializationApi::class)
+
+package dev.rufinwear.protocol
+
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.cbor.ByteString
+import kotlinx.serialization.cbor.Cbor
+import kotlinx.serialization.decodeFromByteArray
+import kotlinx.serialization.encodeToByteArray
+
+/** What the watch and the phone say to each other: one request, one reply, over the Data Layer. */
+object Wire {
+    const val PATH = "/rufin/rpc"
+
+    /** The capability the phone app declares in `res/values/wear.xml`. */
+    const val PHONE_CAPABILITY = "rufin_relay"
+
+    /** The capability the watch app declares. */
+    const val WATCH_CAPABILITY = "rufin_remote"
+
+    /** A Data Layer message holds 100 KB; replies stay under this. */
+    const val MAX_REPLY = 90_000
+
+    private val cbor = Cbor { ignoreUnknownKeys = true; encodeDefaults = false }
+
+    fun encode(request: Request): ByteArray = cbor.encodeToByteArray(request)
+    fun encode(reply: Reply): ByteArray = cbor.encodeToByteArray(reply)
+    fun request(bytes: ByteArray): Request = cbor.decodeFromByteArray(bytes)
+    fun reply(bytes: ByteArray): Reply = cbor.decodeFromByteArray(bytes)
+}
+
+@Serializable
+sealed interface Request {
+    /** The state, once it differs from [since] or [waitMs] passed. */
+    @Serializable data class Watch(val since: Long = 0, val waitMs: Long = 0) : Request
+
+    /** Does [command] on the paired device [peer], or on the phone without one. */
+    @Serializable data class Do(val command: Command, val peer: String? = null) : Request
+
+    @Serializable data class Browse(val node: Node, val offset: Int = 0, val limit: Int = 30, val query: String = "") : Request
+    @Serializable data class Play(val what: Playable, val mode: Mode = Mode.Replace, val shuffle: Boolean = false) : Request
+    @Serializable data object Queue : Request
+    @Serializable data class Art(val key: String, val size: Int) : Request
+
+    /** Brings the queue of [peer] to the phone, which pauses that device. */
+    @Serializable data class ContinueHere(val peer: String) : Request
+
+    /** Where the phone's music can play. Answers [Reply.Outputs]. */
+    @Serializable data object Outputs : Request
+    @Serializable data class SetOutput(val output: Output) : Request
+}
+
+@Serializable enum class Mode { Replace, Next, Append }
+@Serializable enum class Repeat { Off, All, One }
+@Serializable enum class Status { Stopped, Playing, Paused }
+
+@Serializable
+sealed interface Command {
+    @Serializable data object PlayPause : Command
+    @Serializable data object Next : Command
+    @Serializable data object Previous : Command
+    @Serializable data class SeekBy(val ms: Long) : Command
+    @Serializable data class Volume(val value: Float) : Command
+    @Serializable data class Shuffle(val on: Boolean) : Command
+    @Serializable data class SetRepeat(val mode: Repeat) : Command
+    @Serializable data class AutoDj(val on: Boolean) : Command
+    @Serializable data class Favorite(val uri: String, val on: Boolean) : Command
+    @Serializable data class Jump(val position: Int) : Command
+
+    /** Pauses after [minutes]; zero turns the timer off. */
+    @Serializable data class Sleep(val minutes: Int) : Command
+}
+
+/** A page of the library. */
+@Serializable
+sealed interface Node {
+    @Serializable data object Home : Node
+    @Serializable data class Playlists(val folder: Long? = null) : Node
+    @Serializable data object SmartPlaylists : Node
+    @Serializable data object Albums : Node
+    @Serializable data object Artists : Node
+    @Serializable data object Songs : Node
+    @Serializable data object Favorites : Node
+    @Serializable data object Genres : Node
+    @Serializable data object Radio : Node
+    @Serializable data class Album(val id: Long) : Node
+    @Serializable data class Artist(val id: Long) : Node
+    @Serializable data class ArtistSongs(val id: Long) : Node
+    @Serializable data class Genre(val id: Long) : Node
+    @Serializable data class Playlist(val id: Long) : Node
+    @Serializable data class SmartPlaylist(val id: Long) : Node
+
+    /** What a search finds; the text is [Request.Browse.query]. */
+    @Serializable data object Search : Node
+}
+
+/** Something that plays. */
+@Serializable
+sealed interface Playable {
+    /** A whole page in its own order, starting at the track [anchor] or the playlist entry [entry]. */
+    @Serializable data class Page(val node: Node, val query: String = "", val anchor: String? = null, val entry: Long? = null) : Playable
+    @Serializable data class Track(val uri: String) : Playable
+    @Serializable data class Mix(val entry: Int) : Playable
+    @Serializable data class Station(val key: Long? = null, val listed: String? = null) : Playable
+}
+
+/** A row opens [open] when it has one, and otherwise plays [play]. */
+@Serializable
+data class Row(
+    val key: String,
+    val title: String,
+    val subtitle: String = "",
+    val art: String? = null,
+    val open: Node? = null,
+    val play: Playable? = null,
+    val section: String? = null,
+    val favorite: Boolean = false,
+    /** The track itself, for Play next and Add to queue. */
+    val uri: String? = null,
+)
+
+@Serializable
+data class Playback(
+    val status: Status = Status.Stopped,
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val uri: String? = null,
+    val art: String? = null,
+    val positionMs: Long = 0,
+    val durationMs: Long = 0,
+    /** From 0 to 1; null when the output's volume can't be changed. */
+    val volume: Float? = null,
+    val shuffle: Boolean = false,
+    val repeat: Repeat = Repeat.Off,
+    val autoDj: Boolean = false,
+    val favorite: Boolean = false,
+    val live: Boolean = false,
+    val canSeek: Boolean = false,
+    val sleeping: Boolean = false,
+    val queuePosition: Int? = null,
+    val queueTotal: Int = 0,
+    /** The receiver the phone casts to, by name. */
+    val castingTo: String? = null,
+)
+
+/** Another device of the Rufin Connect profile and what it plays or last played. */
+@Serializable
+data class Peer(
+    val id: String,
+    val name: String,
+    val reachable: Boolean,
+    val playing: Boolean = false,
+    val title: String = "",
+    val artist: String = "",
+    val art: String? = null,
+) {
+    val hasSession get() = title.isNotEmpty()
+}
+
+@Serializable
+data class State(
+    val revision: Long,
+    val playback: Playback = Playback(),
+    val phoneName: String = "",
+    val connectOn: Boolean = false,
+    val peers: List<Peer> = emptyList(),
+    /** Whether this Rufin lets a remote choose the output; releases up to 0.22 do not. */
+    val outputs: Boolean = false,
+)
+
+@Serializable
+data class Output(val kind: String, val id: String? = null, val name: String, val protocol: String? = null, val selected: Boolean = false)
+
+@Serializable
+enum class Problem {
+    /** The phone app has not been approved in Rufin yet, or was removed there. */
+    NotApproved,
+
+    /** Nothing answers: Rufin is closed or its Controller is off. */
+    NotRunning,
+    NotInstalled,
+    NoSource,
+    Failed,
+}
+
+@Serializable
+sealed interface Reply {
+    @Serializable data class Current(val state: State) : Reply
+    @Serializable data class Page(val rows: List<Row>, val more: Boolean) : Reply
+    @Serializable data class QueueRows(val rows: List<Row>, val first: Int, val current: Int?, val total: Int) : Reply
+    @Serializable class Image(@ByteString val bytes: ByteArray) : Reply
+    @Serializable data class Outputs(val outputs: List<Output>) : Reply
+    @Serializable data object Done : Reply
+    @Serializable data class Failed(val problem: Problem, val message: String = "") : Reply
+}

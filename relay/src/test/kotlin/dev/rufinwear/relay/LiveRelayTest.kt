@@ -1,0 +1,219 @@
+package dev.rufinwear.relay
+
+import dev.rufinwear.protocol.Command
+import dev.rufinwear.protocol.Mode
+import dev.rufinwear.protocol.Node
+import dev.rufinwear.protocol.Peer
+import dev.rufinwear.protocol.Playable
+import dev.rufinwear.protocol.Playback
+import dev.rufinwear.protocol.Problem
+import dev.rufinwear.protocol.Repeat
+import dev.rufinwear.protocol.Reply
+import dev.rufinwear.protocol.Request
+import dev.rufinwear.protocol.Row
+import dev.rufinwear.protocol.State
+import dev.rufinwear.protocol.Status
+import dev.rufinwear.protocol.Wire
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.buildJsonObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * Drives a running Rufin that has some albums, and another one paired to it over Rufin Connect. It changes what
+ * they play. Set RUFIN_LIVE_URL and RUFIN_LIVE_TOKEN, and RUFIN_LIVE_PEER_URL and RUFIN_LIVE_PEER_TOKEN.
+ */
+class LiveRelayTest {
+    private class Store(override val address: String, override var signIn: SignIn?) : SignInStore
+    private object Headless : Host {
+        override val volume: PhoneVolume? = null
+        override val rufinInstalled = true
+        override fun wake() = Unit
+        override fun release() = Unit
+        override fun shrink(image: ByteArray, size: Int): ByteArray? = null
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private lateinit var relay: Relay
+    private lateinit var client: RufinClient
+    private val url = System.getenv("RUFIN_LIVE_URL")
+
+    private fun connect(prefix: String) =
+        RufinClient(Store(System.getenv("${prefix}_URL").orEmpty(), SignIn.Token(System.getenv("${prefix}_TOKEN").orEmpty())))
+
+    @Before fun open() {
+        assumeTrue("RUFIN_LIVE_URL is not set", url != null)
+        client = connect("RUFIN_LIVE")
+        relay = Relay(client, Headless, scope)
+    }
+
+    @After fun close() { if (url != null) relay.close(); scope.cancel() }
+
+    /** As the watch gets it: through the wire format, and within what one message holds. */
+    private suspend fun ask(request: Request): Reply {
+        val bytes = Wire.encode(relay.handle(Wire.request(Wire.encode(request))))
+        assertTrue("${bytes.size} bytes", bytes.size <= Wire.MAX_REPLY + 100)
+        return Wire.reply(bytes)
+    }
+
+    private suspend fun state() = (ask(Request.Watch()) as Reply.Current).state
+    private suspend fun rows(node: Node, query: String = "") = (ask(Request.Browse(node, query = query)) as Reply.Page).rows
+    private suspend fun done(request: Request) = assertEquals(Reply.Done, ask(request))
+
+    /** Long-polls, as the watch does, until the state is as expected. */
+    private suspend fun until(what: String, expected: (State) -> Boolean): State {
+        var last = state()
+        try {
+            withTimeout(12.seconds) { while (!expected(last)) last = (ask(Request.Watch(last.revision, 2_000)) as Reply.Current).state }
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) { throw AssertionError("$what: $last") }
+        return last
+    }
+    private suspend fun untilPlaying(what: String, expected: (Playback) -> Boolean) = until(what) { expected(it.playback) }.playback
+
+    /** Auto DJ would lengthen every short queue. */
+    private fun live(test: suspend () -> Unit) = runBlocking { relay.handle(Request.Do(Command.AutoDj(false))); test() }
+
+    @Test fun `an album plays from its page and answers the transport`() = live {
+        val album = rows(Node.Albums).first { it.title == "Harbour Lights" }
+        done(Request.Play(Playable.Page(album.open!!)))
+        done(Request.Do(Command.Shuffle(false)))
+        val tracks = rows(album.open!!)
+        assertEquals(listOf("Slow Tide", "Lantern Row", "Salt & Copper", "Night Ferry"), tracks.map(Row::title))
+        done(Request.Play(tracks[1].play!!))
+        val playing = untilPlaying("the second track plays") { it.title == "Lantern Row" && it.status == Status.Playing }
+        assertEquals(1, playing.queuePosition)
+        assertEquals(180_000, playing.durationMs)
+        done(Request.Do(Command.PlayPause)); untilPlaying("paused") { it.status == Status.Paused }
+        done(Request.Do(Command.PlayPause)); untilPlaying("playing") { it.status == Status.Playing }
+        done(Request.Do(Command.Next)); untilPlaying("next") { it.title == "Salt & Copper" }
+        done(Request.Do(Command.SeekBy(30_000))); untilPlaying("seeked") { it.positionMs in 29_000..40_000 }
+        done(Request.Do(Command.SetRepeat(Repeat.All))); untilPlaying("repeat") { it.repeat == Repeat.All }
+        done(Request.Do(Command.SetRepeat(Repeat.Off))); untilPlaying("repeat off") { it.repeat == Repeat.Off }
+        done(Request.Do(Command.Volume(0.35f))); untilPlaying("volume") { it.volume == 0.35f }
+        done(Request.Do(Command.Sleep(15))); untilPlaying("sleep timer") { it.sleeping }
+        done(Request.Do(Command.Sleep(0))); untilPlaying("no sleep timer") { !it.sleeping }
+        val on = !state().playback.favorite
+        done(Request.Do(Command.Favorite(playing.uri!!.replace("02.flac", "03.flac"), on))); untilPlaying("favorite") { it.favorite == on }
+    }
+
+    @Test fun `the position moves on without a new revision`() = live {
+        done(Request.Play(Playable.Page(Node.Songs)))
+        val before = until("plays") { it.playback.status == Status.Playing && it.playback.positionMs > 500 }
+        delay(3_000)
+        val after = state()
+        assertEquals(before.revision, after.revision)
+        assertTrue("${before.playback.positionMs} to ${after.playback.positionMs}", after.playback.positionMs - before.playback.positionMs in 2_500..4_500)
+    }
+
+    @Test fun `every page of the library lists, opens and plays`() = live {
+        for (node in listOf(Node.Playlists(), Node.SmartPlaylists, Node.Albums, Node.Artists, Node.Songs, Node.Genres, Node.Home, Node.Radio)) {
+            val rows = rows(node)
+            assertTrue("$node is empty", rows.isNotEmpty())
+            assertEquals("$node repeats a key", rows.size, rows.map(Row::key).toSet().size)
+            assertTrue("$node has a row without a title", rows.all { it.title.isNotEmpty() })
+        }
+        val playlist = rows(Node.Playlists()).first()
+        val entries = rows(playlist.open!!)
+        done(Request.Play(entries[1].play!!)); untilPlaying("the playlist's second entry") { it.title == entries[1].title && it.queueTotal == entries.size }
+        val artist = rows(Node.Artists).first { it.title == "Ondřej Malý" }
+        assertEquals(listOf("Zimní zahrada"), rows(artist.open!!).map(Row::title))
+        done(Request.Play(artist.play!!)); untilPlaying("the artist plays") { it.artist == "Ondřej Malý" && it.queueTotal == 3 }
+        val genre = rows(Node.Genres).first()
+        assertEquals(10, rows(genre.open!!).size)
+        done(Request.Play(genre.play!!)); untilPlaying("the genre plays") { it.queueTotal == 10 }
+        val mix = rows(Node.Home).first { it.play is Playable.Mix }
+        done(Request.Play(mix.play!!)); untilPlaying("the mix plays") { it.status == Status.Playing }
+    }
+
+    @Test fun `a long list comes in pages and narrows by a filter`() = live {
+        val first = ask(Request.Browse(Node.Songs, 0, 4)) as Reply.Page
+        val last = ask(Request.Browse(Node.Songs, 8, 4)) as Reply.Page
+        assertTrue(first.more); assertEquals(4, first.rows.size)
+        assertEquals(false, last.more); assertEquals(2, last.rows.size)
+        val filtered = rows(Node.Songs, "row")
+        assertEquals(listOf("Lantern Row"), filtered.map(Row::title))
+        done(Request.Play(filtered.single().play!!)); untilPlaying("the filtered song") { it.title == "Lantern Row" }
+    }
+
+    @Test fun `search finds, and a song can be queued next and jumped to`() = live {
+        val album = rows(Node.Albums).first { it.title == "Rooms Without Doors" }
+        done(Request.Do(Command.Shuffle(false)))
+        done(Request.Play(album.play!!)); untilPlaying("the album") { it.title == "Hallway" && it.queueTotal == 3 }
+        val found = rows(Node.Search, "tide")
+        val song = found.first { it.title == "Slow Tide" }
+        done(Request.Play(Playable.Track(song.uri!!), Mode.Next)); untilPlaying("queued") { it.queueTotal == 4 && it.title == "Hallway" }
+        val queue = ask(Request.Queue) as Reply.QueueRows
+        assertEquals("Slow Tide", queue.rows[queue.current!! + 1 - queue.first].title)
+        done(Request.Do(Command.Jump(3))); untilPlaying("jumped") { it.queuePosition == 3 }
+        assertTrue(rows(Node.Search, "zimn").any { it.open is Node.Album })
+    }
+
+    @Test fun `covers come and a missing one is empty`() = live {
+        val art = ask(Request.Art(rows(Node.Albums).first().art!!, 200)) as Reply.Image
+        assertTrue(art.bytes.size > 1_000)
+        assertEquals(0, (ask(Request.Art("u:file:///nothing.flac", 100)) as Reply.Image).bytes.size)
+    }
+
+    @Test fun `another device is controlled over Rufin Connect and its queue continues here`() = live {
+        assumeTrue(System.getenv("RUFIN_LIVE_PEER_URL") != null)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val other = Relay(connect("RUFIN_LIVE_PEER"), Headless, scope)
+        suspend fun there() = (other.handle(Request.Watch()) as Reply.Current).state.playback
+        suspend fun untilThere(what: String, expected: (Playback) -> Boolean) = withTimeout(10.seconds) {
+            while (!expected(there())) delay(100)
+        }.also { println("$what there") }
+        val album = (other.handle(Request.Browse(Node.Albums)) as Reply.Page).rows.first { it.title == "Rooms Without Doors" }
+        other.handle(Request.Do(Command.Shuffle(false)))
+        assertEquals(Reply.Done, other.handle(Request.Play(album.play!!)))
+        fun State.peer(): Peer = peers.single()
+        val peer = until("the watch sees it play") { it.peer().playing && it.peer().title == "Hallway" }.peer()
+        assertTrue(peer.reachable); assertEquals("Desktop", peer.name); assertEquals("The Paper Kites Club", peer.artist)
+        done(Request.Do(Command.PlayPause, peer.id)); untilThere("paused") { it.status == Status.Paused }
+        until("the watch sees the pause") { !it.peer().playing }
+        done(Request.Do(Command.PlayPause, peer.id)); untilThere("playing") { it.status == Status.Playing }
+        done(Request.Do(Command.Next, peer.id)); untilThere("next") { it.title.startsWith("A Very Long") }
+        done(Request.Do(Command.Volume(0.25f), peer.id)); untilThere("volume") { it.volume == 0.25f }
+        done(Request.Do(Command.Shuffle(true), peer.id)); untilThere("shuffle") { it.shuffle }
+        done(Request.Do(Command.Shuffle(false), peer.id)); untilThere("shuffle off") { !it.shuffle }
+        done(Request.ContinueHere(peer.id))
+        untilPlaying("its queue plays here") { it.title.startsWith("A Very Long") && it.status == Status.Playing && it.queueTotal == 3 }
+        untilThere("it paused") { it.status == Status.Paused }
+        other.close(); scope.cancel()
+    }
+
+    @Test fun `quick connect signs in once its code is approved, and a removed session is told`() = live {
+        val store = Store(url, null)
+        val guest = RufinClient(store)
+        val waiting = guest.quickConnect() as Approval.Waiting
+        assertEquals(6, waiting.code.length)
+        assertEquals(waiting.code, (guest.quickConnect() as Approval.Waiting).code)
+        val shown = client.get("/api/controller/quick-connect/${waiting.code}")
+        assertEquals("RufinWear", shown.text("name"))
+        client.post("/api/controller/quick-connect/${waiting.code}", buildJsonObject { })
+        assertEquals(Approval.Approved, guest.quickConnect())
+        val approved = Relay(guest, Headless, scope)
+        assertTrue(approved.handle(Request.Watch()) is Reply.Current)
+        assertEquals(Reply.Done, approved.handle(Request.Do(Command.Shuffle(false))))
+        approved.close()
+        store.signIn = SignIn.Session("rufin-session-1717=gone", "gone")
+        assertEquals(Reply.Failed(Problem.NotApproved), Relay(guest, Headless, scope).handle(Request.Browse(Node.Albums)))
+    }
+
+    @Test fun `a Rufin that is not there is told as such`() = live {
+        val nowhere = Relay(RufinClient(Store("http://127.0.0.1:9", SignIn.Token("x"))), Headless, scope)
+        assertEquals(Problem.NotRunning, (nowhere.handle(Request.Watch()) as Reply.Failed).problem)
+        assertNotEquals(Reply.Done, nowhere.handle(Request.Do(Command.Next)))
+    }
+}

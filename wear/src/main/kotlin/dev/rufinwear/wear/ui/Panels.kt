@@ -1,0 +1,160 @@
+package dev.rufinwear.wear.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Forward30
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material3.AlertDialog
+import androidx.wear.compose.material3.AlertDialogDefaults
+import androidx.wear.compose.material3.FilledTonalIconButton
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.IconToggleButton
+import androidx.wear.compose.material3.ListHeader
+import androidx.wear.compose.material3.ListSubHeader
+import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.transformedHeight
+import dev.rufinwear.protocol.Output
+import dev.rufinwear.protocol.Peer
+import dev.rufinwear.protocol.Repeat
+import dev.rufinwear.protocol.Reply
+import dev.rufinwear.protocol.Request
+import dev.rufinwear.wear.Remote
+import dev.rufinwear.wear.RemoteModel
+import dev.rufinwear.wear.time
+import kotlinx.coroutines.CancellationException
+
+/** The phone, the devices paired to it with Rufin Connect, and, where Rufin offers it, where the phone's sound goes. */
+@Composable
+fun DevicesScreen(model: RemoteModel, remote: Remote, close: () -> Unit) {
+    val state = remote.state
+    var offline by remember { mutableStateOf<Peer?>(null) }
+    val outputs by produceState(emptyList<Output>(), state?.outputs) {
+        if (state?.outputs == true) value = try { (model.ask(Request.Outputs) as Reply.Outputs).outputs } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            emptyList()
+        }
+    }
+    ListScreen { spec ->
+        item { ListHeader(Modifier.transformedHeight(this, spec)) { Text("Control") } }
+        item {
+            val here = state?.playback
+            ListRow(state?.phoneName?.ifEmpty { null } ?: "Phone", { model.control(null); close() }, spec,
+                here?.title?.ifEmpty { null } ?: "Nothing playing", selected = remote.target == null) { Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(24.dp)) }
+        }
+        state?.peers.orEmpty().forEach { peer ->
+            item(key = peer.id) {
+                ListRow(peer.name, { if (peer.reachable) { model.control(peer.id); close() } else offline = peer }, spec,
+                    when {
+                        !peer.reachable -> if (peer.hasSession) "Offline · ${peer.title}" else "Offline"
+                        peer.hasSession -> peer.title
+                        else -> "Nothing playing"
+                    }, selected = remote.target == peer.id, enabled = peer.reachable || peer.hasSession) {
+                    Icon(Icons.Rounded.Computer, null, Modifier.size(24.dp))
+                }
+            }
+        }
+        if (state?.connectOn == false) item { Note("Turn on Rufin Connect in Rufin to control your other devices from here.") }
+        else if (state?.peers?.isEmpty() == true) item { Note("Pair another device in Rufin Connect and it shows up here.") }
+        if (outputs.size > 1) {
+            item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("Phone plays on") } }
+            outputs.forEach { output ->
+                item(key = "output ${output.kind} ${output.id}") {
+                    ListRow(output.name, { model.choose(output); model.control(null); close() }, spec, selected = output.selected) {
+                        Icon(if (output.kind == "local") Icons.Rounded.PhoneAndroid else Icons.Rounded.Cast, null, Modifier.size(24.dp))
+                    }
+                }
+            }
+        }
+    }
+    offline?.let { peer ->
+        AlertDialog(true, { offline = null }, title = { Text("${peer.name} is offline") }, text = { Text("Continue its queue on your phone?", textAlign = TextAlign.Center) },
+            confirmButton = { AlertDialogDefaults.ConfirmButton({ offline = null; model.continueHere(peer.id); close() }) },
+            dismissButton = { AlertDialogDefaults.DismissButton({ offline = null }) })
+    }
+}
+
+@Composable
+private fun Note(text: String) = Text(text, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall,
+    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+
+/** Everything the player has no room for. */
+@Composable
+fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit) {
+    val playback = remote.playback
+    val peer = remote.peer
+    ListScreen { spec ->
+        item { ListHeader(Modifier.transformedHeight(this, spec)) { Text(peer?.name ?: "Playback") } }
+        // Buttons for the volume, for a watch without a crown.
+        item {
+            Row(Modifier.fillMaxWidth().transformedHeight(this, spec), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+                FilledTonalIconButton({ model.turnVolume(-0.1f) }) { Icon(Icons.AutoMirrored.Rounded.VolumeDown, "Quieter") }
+                Text(playback.volume?.let { "${Math.round(it * 100)}%" } ?: "–", style = MaterialTheme.typography.titleMedium)
+                FilledTonalIconButton({ model.turnVolume(0.1f) }) { Icon(Icons.AutoMirrored.Rounded.VolumeUp, "Louder") }
+            }
+        }
+        if (peer != null) {
+            // Rufin Connect tells what a device plays, not its volume, order or queue.
+            item { Note("${peer.name} doesn't report its volume. It starts low when you change it here.") }
+            item { ListRow("Continue on phone", { model.continueHere(peer.id) }, spec, "Pauses ${peer.name}") { Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(24.dp)) } }
+            return@ListScreen
+        }
+        item {
+            Row(Modifier.fillMaxWidth().transformedHeight(this, spec), Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+                Toggle(playback.favorite, if (playback.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favorite", playback.uri != null && !playback.live) { model.favorite() }
+                Toggle(playback.shuffle, Icons.Rounded.Shuffle, "Shuffle") { model.shuffle(it) }
+                Toggle(playback.repeat != Repeat.Off, if (playback.repeat == Repeat.One) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat") {
+                    model.repeat(when (playback.repeat) { Repeat.Off -> Repeat.All; Repeat.All -> Repeat.One; Repeat.One -> Repeat.Off })
+                }
+            }
+        }
+        if (playback.canSeek) item {
+            val position by produceState(remote.position(model.clock()), remote) {
+                while (true) { value = remote.position(model.clock()); kotlinx.coroutines.delay(500) }
+            }
+            Row(Modifier.fillMaxWidth().transformedHeight(this, spec), Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+                FilledTonalIconButton({ model.seekBy(-10_000) }) { Icon(Icons.Rounded.Replay10, "Back 10 seconds") }
+                Text("${time(position)}\n${time(playback.durationMs)}", style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+                FilledTonalIconButton({ model.seekBy(30_000) }) { Icon(Icons.Rounded.Forward30, "Forward 30 seconds") }
+            }
+        }
+        item { ListRow("Queue", queue, spec, if (playback.queueTotal == 0) "" else "${(playback.queuePosition ?: 0) + 1} of ${playback.queueTotal}") { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(24.dp)) } }
+        item { ListRow("Auto DJ", { model.autoDj(!playback.autoDj) }, spec, if (playback.autoDj) "On" else "Off", selected = playback.autoDj) { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(24.dp)) } }
+        item {
+            ListRow("Sleep timer", { model.sleep(if (playback.sleeping) 0 else 30) }, spec, if (playback.sleeping) "On · tap to turn off" else "Pause in 30 minutes",
+                selected = playback.sleeping) { Icon(Icons.Rounded.Bedtime, null, Modifier.size(24.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun Toggle(on: Boolean, icon: ImageVector, label: String, enabled: Boolean = true, change: (Boolean) -> Unit) =
+    IconToggleButton(on, change, enabled = enabled) { Icon(icon, label) }

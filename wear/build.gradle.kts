@@ -1,0 +1,67 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+fun setting(name: String) = providers.gradleProperty("rufinwear.$name").get()
+
+android {
+    namespace = "dev.rufinwear.wear"
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
+    defaultConfig {
+        applicationId = setting("applicationId")
+        minSdk = 30
+        targetSdk = 36
+        // Both apps share an application ID, so a store tells them apart by the version code.
+        versionCode = 100_000 + setting("versionCode").toInt()
+        versionName = setting("versionName")
+    }
+    signingConfigs.getByName("debug") {
+        storeFile = rootProject.file("signing/debug.keystore"); storePassword = "android"
+        keyAlias = "androiddebugkey"; keyPassword = "android"
+    }
+    buildFeatures { compose = true }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    buildTypes.getByName("release") {
+        isMinifyEnabled = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        signingConfig = signingConfigs.getByName("debug")
+    }
+    testOptions.unitTests {
+        isIncludeAndroidResources = true
+        all {
+            it.maxHeapSize = "2g"
+            it.outputs.upToDateWhen { System.getenv("RUFIN_LIVE_URL") == null }
+            it.testLogging { events("passed", "failed", "skipped"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+        }
+    }
+}
+
+dependencies {
+    implementation(project(":protocol"))
+    implementation(libs.coroutines.android)
+    implementation(libs.coroutines.play)
+    implementation(libs.coroutines.guava)
+    implementation(libs.play.wearable)
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.icons)
+    implementation(libs.activity.compose)
+    implementation(libs.lifecycle.compose)
+    implementation(libs.lifecycle.viewmodel)
+    implementation(libs.wear.material3)
+    implementation(libs.wear.foundation)
+    implementation(libs.wear.navigation)
+    implementation(libs.wear.ambient)
+    implementation(libs.wear.input)
+    implementation(libs.wear.remote)
+    implementation(libs.tiles)
+    implementation(libs.protolayout.material3)
+    debugImplementation(libs.compose.ui.test.manifest)
+    testImplementation(project(":relay"))
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test)
+    debugImplementation(libs.tiles.renderer)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.junit)
+}

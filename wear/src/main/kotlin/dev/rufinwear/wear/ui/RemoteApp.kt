@@ -1,0 +1,140 @@
+package dev.rufinwear.wear.ui
+
+import android.util.Base64
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavHostController
+import androidx.wear.compose.foundation.pager.HorizontalPager
+import androidx.wear.compose.foundation.pager.PagerState
+import androidx.wear.compose.foundation.pager.rememberPagerState
+import androidx.wear.compose.material3.AnimatedPage
+import androidx.wear.compose.material3.AppScaffold
+import androidx.wear.compose.material3.HorizontalPagerScaffold
+import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.ScreenScaffold
+import androidx.wear.compose.material3.Text
+import androidx.wear.compose.navigation.SwipeDismissableNavHost
+import androidx.wear.compose.navigation.composable
+import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
+import dev.rufinwear.protocol.Node
+import dev.rufinwear.protocol.Request
+import dev.rufinwear.protocol.Wire
+import dev.rufinwear.wear.Remote
+import dev.rufinwear.wear.RemoteModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** The player, the library a swipe to its left, and the screens that open over them. */
+@Composable
+fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostController = rememberSwipeDismissableNavController()) {
+    val remote by model.now.collectAsState()
+    // It backs the whole screen, blurred by its own size.
+    val cover = rememberCover(model, remote.playback.art, 160.dp)
+    val seed = remember(cover) { cover?.seed() }
+    val pager = rememberPagerState { 2 }
+    val scope = rememberCoroutineScope()
+
+    fun toPlayer() {
+        navigation.popBackStack(HOME, false)
+        scope.launch { pager.scrollToPage(0) }
+    }
+    fun browse(node: Node, title: String, query: String = "") = navigation.navigate(route(node, title, query))
+
+    // The colors go inside each screen: a change of theme around the pager makes it drop the swipe under the finger.
+    MaterialTheme {
+        AppScaffold {
+            SwipeDismissableNavHost(navigation, HOME) {
+                composable(HOME) {
+                    Home(model, remote, cover, seed, ambient, pager, PlayerActions(
+                        queue = { navigation.navigate(QUEUE) },
+                        devices = { navigation.navigate(DEVICES) },
+                        more = { navigation.navigate(MORE) },
+                        library = { scope.launch { pager.animateScrollToPage(1) } },
+                    ), ::browse)
+                }
+                composable(QUEUE) {
+                    val playing = remote.state?.playback
+                    RemoteTheme(seed) { QueueScreen(model, "${playing?.uri} ${playing?.queuePosition}" to (playing?.queueTotal ?: 0), ::toPlayer) }
+                }
+                composable(DEVICES) { RemoteTheme(seed) { DevicesScreen(model, remote, ::toPlayer) } }
+                composable(MORE) { RemoteTheme(seed) { MoreScreen(model, remote, { navigation.navigate(QUEUE) }) } }
+                composable("$BROWSE/{page}/{title}/{query}") { entry ->
+                    val arguments = entry.arguments!!
+                    RemoteTheme(seed) {
+                        BrowseScreen(model, page(arguments.getString("page")!!), text(arguments.getString("title")!!), text(arguments.getString("query")!!),
+                            { node, title -> browse(node, title) }, ::toPlayer)
+                    }
+                }
+            }
+            RemoteTheme(seed) { Notice(model) }
+        }
+    }
+}
+
+@Composable
+private fun Home(model: RemoteModel, remote: Remote, cover: ImageBitmap?, seed: Color?, ambient: Boolean, pager: PagerState,
+    actions: PlayerActions, browse: (Node, String, String) -> Unit) {
+    // A gap in the connection is common and short; what was known stays up for a moment.
+    val lost by produceState(remote.state == null, remote.trouble == null, remote.state == null) {
+        value = remote.state == null
+        if (remote.trouble != null) { delay(PATIENCE); value = true }
+    }
+    val trouble = remote.trouble
+    if (lost) return RemoteTheme(seed) { ScreenScaffold { if (trouble == null) Busy() else TroubleMessage(trouble, model::openOnPhone) } }
+    HorizontalPagerScaffold(pager, pageIndicator = if (ambient) null else ({ androidx.wear.compose.material3.HorizontalPageIndicator(pager) })) {
+        // The library is ready before the first swipe to it, which a watch would otherwise stutter or miss.
+        HorizontalPager(pager, beyondViewportPageCount = 1) { page ->
+            AnimatedPage(page, pager) {
+                RemoteTheme(seed) {
+                    if (page == 0) ScreenScaffold { PlayerPage(model, remote, cover, ambient, actions) }
+                    else LibraryPage({ node, title -> browse(node, title, "") }, { browse(Node.Search, "Search", it) })
+                }
+            }
+        }
+    }
+}
+
+/** What an action did, for two seconds. */
+@Composable
+private fun Notice(model: RemoteModel) {
+    var shown by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(model) { while (true) { shown = model.notice.receive(); delay(2_000); shown = null } }
+    shown?.let { text ->
+        Box(Modifier.fillMaxSize().padding(horizontal = 24.dp), Alignment.Center) {
+            Text(text, Modifier.background(MaterialTheme.colorScheme.primaryContainer, CircleShape).padding(horizontal = 16.dp, vertical = 10.dp),
+                color = MaterialTheme.colorScheme.onPrimaryContainer, textAlign = TextAlign.Center, maxLines = 3)
+        }
+    }
+}
+
+private const val HOME = "home"
+private const val QUEUE = "queue"
+private const val DEVICES = "devices"
+private const val MORE = "more"
+private const val BROWSE = "browse"
+private const val PATIENCE = 5_000L
+
+private fun code(bytes: ByteArray) = "=" + Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+private fun decode(text: String) = Base64.decode(text.drop(1), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+private fun text(code: String) = decode(code).decodeToString()
+private fun page(code: String) = (Wire.request(decode(code)) as Request.Browse).node
+internal fun route(node: Node, title: String, query: String) =
+    "$BROWSE/${code(Wire.encode(Request.Browse(node)))}/${code(title.encodeToByteArray())}/${code(query.encodeToByteArray())}"

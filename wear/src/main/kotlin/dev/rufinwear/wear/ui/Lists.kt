@@ -1,0 +1,292 @@
+package dev.rufinwear.wear.ui
+
+import android.app.RemoteInput
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
+import androidx.wear.compose.foundation.lazy.items
+import androidx.wear.compose.foundation.lazy.itemsIndexed
+import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
+import androidx.wear.compose.material3.AlertDialog
+import androidx.wear.compose.material3.Button
+import androidx.wear.compose.material3.CircularProgressIndicator
+import androidx.wear.compose.material3.CompactButton
+import androidx.wear.compose.material3.FilledIconButton
+import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.FilledTonalIconButton
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.ListHeader
+import androidx.wear.compose.material3.ListSubHeader
+import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.ScreenScaffold
+import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.TransformationSpec
+import androidx.wear.compose.material3.lazy.rememberTransformationSpec
+import androidx.wear.compose.material3.lazy.transformedHeight
+import androidx.wear.input.RemoteInputIntentHelper
+import dev.rufinwear.protocol.Mode
+import dev.rufinwear.protocol.Node
+import dev.rufinwear.protocol.Playable
+import dev.rufinwear.protocol.Reply
+import dev.rufinwear.protocol.Request
+import dev.rufinwear.protocol.Row
+import dev.rufinwear.wear.RemoteModel
+import dev.rufinwear.wear.Trouble
+import dev.rufinwear.wear.trouble
+import kotlinx.coroutines.CancellationException
+
+/** A list screen: the scaffold, the round shape's padding and the scaling at its edges. */
+@Composable
+fun ListScreen(state: TransformingLazyColumnState = rememberTransformingLazyColumnState(), content: TransformingLazyColumnScope.(TransformationSpec) -> Unit) {
+    val spec = rememberTransformationSpec()
+    ScreenScaffold(state) { padding ->
+        TransformingLazyColumn(state = state, contentPadding = padding) { content(spec) }
+    }
+}
+
+/** The pages of the library, the ones a wrist needs first at the top. */
+private val shelves: List<Triple<Node, String, ImageVector>> = listOf(
+    Triple(Node.Home, "Home", Icons.Rounded.Home),
+    Triple(Node.Playlists(), "Playlists", Icons.AutoMirrored.Rounded.PlaylistPlay),
+    Triple(Node.Favorites, "Favorites", Icons.Rounded.Favorite),
+    Triple(Node.Albums, "Albums", Icons.Rounded.Album),
+    Triple(Node.Artists, "Artists", Icons.Rounded.Person),
+    Triple(Node.Songs, "Songs", Icons.Rounded.MusicNote),
+    Triple(Node.Genres, "Genres", Icons.Rounded.Category),
+    Triple(Node.SmartPlaylists, "Smart playlists", Icons.Rounded.AutoAwesome),
+    Triple(Node.Radio, "Radio", Icons.Rounded.Radio),
+)
+
+@Composable
+fun LibraryPage(open: (Node, String) -> Unit, search: (String) -> Unit) {
+    val ask = rememberTextInput("Search", search)
+    ListScreen { spec ->
+        item { ListHeader(Modifier.transformedHeight(this, spec)) { Text("Library") } }
+        item { ListRow("Search", ask, spec) { Icon(Icons.Rounded.Search, null, Modifier.size(24.dp)) } }
+        items(shelves, key = { it.second }) { (node, title, icon) ->
+            ListRow(title, { open(node, title) }, spec) { Icon(icon, null, Modifier.size(24.dp)) }
+        }
+    }
+}
+
+/** The watch's own text input: voice, keyboard or handwriting, whichever the person uses. */
+@Composable
+fun rememberTextInput(label: String, done: (String) -> Unit): () -> Unit {
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val text = result.data?.let(RemoteInput::getResultsFromIntent)?.getCharSequence(INPUT)?.toString()?.trim()
+        if (!text.isNullOrEmpty()) done(text)
+    }
+    return remember(launcher, label) {
+        {
+            val intent: Intent = RemoteInputIntentHelper.createActionRemoteInputIntent()
+            RemoteInputIntentHelper.putRemoteInputsExtra(intent, listOf(RemoteInput.Builder(INPUT).setLabel(label).build()))
+            try { launcher.launch(intent) } catch (_: ActivityNotFoundException) { /* This watch has no text input. */ }
+        }
+    }
+}
+
+/** The rows of a page, read as they scroll into view. */
+private class Pages(private val model: RemoteModel, private val node: Node, private val query: String) {
+    val rows = mutableStateListOf<Row>()
+    var more by mutableStateOf(true); private set
+    var trouble by mutableStateOf<Trouble?>(null); private set
+
+    suspend fun load() {
+        if (!more) return
+        trouble = null
+        try {
+            val page = model.ask(Request.Browse(node, rows.size, PAGE, query)) as Reply.Page
+            // A library that changed between two pages can repeat a row, and a list takes each key once.
+            val known = rows.mapTo(HashSet()) { it.key }
+            rows += page.rows.filter { known.add(it.key) }
+            more = page.more && page.rows.isNotEmpty()
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            trouble = failure.trouble()
+        }
+    }
+}
+
+@Composable
+fun BrowseScreen(model: RemoteModel, node: Node, title: String, startQuery: String, open: (Node, String) -> Unit, played: () -> Unit) {
+    var query by rememberSaveable { mutableStateOf(startQuery) }
+    var retries by remember { mutableIntStateOf(0) }
+    val pages = remember(node, query) { Pages(model, node, query) }
+    val list = rememberTransformingLazyColumnState()
+    var chosen by remember { mutableStateOf<Row?>(null) }
+    val filter = rememberTextInput(if (node == Node.Search) "Search" else "Filter $title") { query = it }
+
+    LaunchedEffect(pages, retries) {
+        pages.load()
+        // The next page is on its way before the end shows.
+        snapshotFlow { list.layoutInfo.let { (it.visibleItems.lastOrNull()?.index ?: 0) >= it.totalItemsCount - AHEAD } to pages.rows.size }
+            .collect { (near, _) -> if (near && pages.more && pages.trouble == null) pages.load() }
+    }
+    val trouble = pages.trouble
+    if (pages.rows.isEmpty() && trouble != null) return ScreenScaffold { TroubleMessage(trouble, model::openOnPhone) { retries++ } }
+
+    fun play(what: Playable, mode: Mode = Mode.Replace, shuffle: Boolean = false) {
+        model.play(what, mode, shuffle)
+        if (mode == Mode.Replace) played()
+    }
+
+    ListScreen(list) { spec ->
+        item { ListHeader(Modifier.transformedHeight(this, spec)) {
+            Text(if (query.isEmpty()) title else "“$query”", maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        } }
+        if (pages.rows.isNotEmpty() && node.playsWhole) item {
+            Row(Modifier.fillMaxWidth().transformedHeight(this, spec), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                FilledIconButton({ play(Playable.Page(node, query)) }) { Icon(Icons.Rounded.PlayArrow, "Play") }
+                FilledTonalIconButton({ play(Playable.Page(node, query), shuffle = true) }) { Icon(Icons.Rounded.Shuffle, "Shuffle") }
+                FilledTonalIconButton({ play(Playable.Page(node, query), Mode.Append) }) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") }
+            }
+        }
+        if (node == Node.Search || (node.filters && (pages.rows.size > FEW || query.isNotEmpty()))) item {
+            Row(Modifier.fillMaxWidth().transformedHeight(this, spec), Arrangement.Center) {
+                CompactButton(filter, icon = { Icon(if (node == Node.Search) Icons.Rounded.Search else Icons.Rounded.FilterList, null) }) {
+                    Text(if (node == Node.Search) "Search again" else "Filter")
+                }
+                if (node != Node.Search && query.isNotEmpty()) FilledTonalIconButton({ query = "" }, Modifier.size(32.dp)) { Icon(Icons.Rounded.Close, "Clear filter") }
+            }
+        }
+        if (node is Node.Artist && pages.rows.isNotEmpty()) item {
+            ListRow("All songs", { open(Node.ArtistSongs(node.id), title) }, spec) { Icon(Icons.Rounded.MusicNote, null, Modifier.size(24.dp)) }
+        }
+        var section: String? = null
+        pages.rows.toList().forEach { row ->
+            if (row.section != null && row.section != section) {
+                val heading = row.section!!
+                item(key = "section $heading") { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text(heading) } }
+            }
+            section = row.section
+            item(key = row.key) {
+                val next = row.open
+                ListRow(row.title, { if (next != null) open(next, row.title) else row.play?.let { play(it) } }, spec, row.subtitle,
+                    onLongClick = { chosen = row }.takeIf { row.uri != null || (next != null && row.play != null) }, longClickLabel = "Play options") {
+                    Cover(model, row.art, row.icon, round = next is Node.Artist)
+                }
+            }
+        }
+        if (pages.trouble != null) item { Button({ retries++ }, Modifier.fillMaxWidth()) { Text("Try again") } }
+        else if (pages.more) item { CircularProgressIndicator(Modifier.padding(12.dp).size(28.dp)) }
+        else if (pages.rows.isEmpty()) item {
+            Text(if (query.isEmpty()) "Nothing here yet" else "Nothing found", Modifier.fillMaxWidth().padding(16.dp),
+                textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    chosen?.let { row -> PlayOptions(row, { chosen = null }, ::play) }
+}
+
+/** What a long press on a row offers. */
+@Composable
+private fun PlayOptions(row: Row, dismiss: () -> Unit, play: (Playable, Mode, Boolean) -> Unit) {
+    val what = row.uri?.let(Playable::Track) ?: row.play ?: return
+    fun pick(mode: Mode, shuffle: Boolean = false) { dismiss(); play(if (mode == Mode.Replace) row.play ?: what else what, mode, shuffle) }
+    AlertDialog(true, dismiss, title = { Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis) }) {
+        item { Button({ pick(Mode.Replace) }, Modifier.fillMaxWidth()) { Text("Play") } }
+        if (row.open != null) item { FilledTonalButton({ pick(Mode.Replace, true) }, Modifier.fillMaxWidth()) { Text("Shuffle") } }
+        item { FilledTonalButton({ pick(Mode.Next) }, Modifier.fillMaxWidth()) { Text("Play next") } }
+        item { FilledTonalButton({ pick(Mode.Append) }, Modifier.fillMaxWidth()) { Text("Add to queue") } }
+    }
+}
+
+@Composable
+fun QueueScreen(model: RemoteModel, revision: Pair<String?, Int>, close: () -> Unit) {
+    var queue by remember { mutableStateOf<Reply.QueueRows?>(null) }
+    var trouble by remember { mutableStateOf<Trouble?>(null) }
+    var retries by remember { mutableIntStateOf(0) }
+    val list = rememberTransformingLazyColumnState()
+    var placed by remember { mutableStateOf(false) }
+    // The queue is read again when another track plays or its length changes.
+    LaunchedEffect(revision, retries) {
+        try { queue = model.ask(Request.Queue) as Reply.QueueRows; trouble = null } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            trouble = failure.trouble()
+        }
+    }
+    val shown = queue
+    if (shown == null) return ScreenScaffold { trouble?.let { TroubleMessage(it, model::openOnPhone) { retries++ } } ?: Busy() }
+    LaunchedEffect(shown) {
+        // It opens at the track that plays, and stays where the person scrolled to after that.
+        val current = shown.current?.minus(shown.first) ?: return@LaunchedEffect
+        if (!placed && current > 1) list.scrollToItem(current + 1)
+        placed = true
+    }
+    ListScreen(list) { spec ->
+        item { ListHeader(Modifier.transformedHeight(this, spec)) { Text(if (shown.total == 0) "Queue is empty" else "Queue · ${shown.total}") } }
+        itemsIndexed(shown.rows, key = { _, row -> row.key }) { index, row ->
+            val position = shown.first + index
+            ListRow(row.title, { model.jump(position); close() }, spec, row.subtitle, selected = position == shown.current) {
+                Cover(model, row.art, Icons.Rounded.MusicNote)
+            }
+        }
+    }
+}
+
+private val Row.icon: ImageVector get() = when (open) {
+    is Node.Album -> Icons.Rounded.Album
+    is Node.Artist -> Icons.Rounded.Person
+    is Node.Genre -> Icons.Rounded.Category
+    is Node.Playlist -> Icons.AutoMirrored.Rounded.PlaylistPlay
+    is Node.SmartPlaylist -> Icons.Rounded.AutoAwesome
+    is Node.Playlists -> Icons.Rounded.Folder
+    else -> when (play) {
+        is Playable.Mix -> Icons.Rounded.Shuffle
+        is Playable.Station -> Icons.Rounded.Radio
+        else -> Icons.Rounded.MusicNote
+    }
+}
+
+private val Node.playsWhole get() = when (this) {
+    is Node.Album, is Node.Artist, is Node.ArtistSongs, is Node.Genre, is Node.Playlist, is Node.SmartPlaylist, Node.Songs, Node.Favorites -> true
+    else -> false
+}
+
+private val Node.filters get() = this != Node.Home && this != Node.Radio && this !is Node.Album
+
+private const val INPUT = "text"
+private const val PAGE = 25
+private const val AHEAD = 8
+private const val FEW = 9

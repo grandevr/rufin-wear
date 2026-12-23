@@ -1,0 +1,152 @@
+package dev.rufinwear.relay
+
+import dev.rufinwear.protocol.Playback
+import dev.rufinwear.protocol.Reply
+import dev.rufinwear.protocol.State
+import dev.rufinwear.protocol.Status
+import kotlin.math.abs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+
+/** Follows Rufin's event streams while a watch asks for the state, and stops when it no longer does. */
+internal class StateTracker(private val client: RufinClient, private val host: Host, private val scope: CoroutineScope) {
+    /** What was read last: the state with the moment its position was true, or why there is none. */
+    private data class Known(val state: State?, val at: Long, val problem: Reply.Failed?)
+
+    private val known = MutableStateFlow(Known(null, 0, null))
+    private var job: Job? = null
+    @Volatile private var lastAsked = 0L
+    private val outputChecks = Channel<Unit>(Channel.CONFLATED)
+
+    /** Whether the phone plays through another device, whose volume is Rufin's to set. */
+    val casting get() = known.value.state?.playback?.castingTo != null
+
+    @Synchronized
+    fun keep() {
+        lastAsked = now()
+        if (job?.isActive != true) job = scope.launch { follow() }
+    }
+
+    @Synchronized
+    fun stop() { job?.cancel(); job = null; host.release() }
+
+    fun outputChanged() { outputChecks.trySend(Unit) }
+
+    suspend fun next(since: Long, waitMs: Long): Reply {
+        // Without a state yet, the first read decides: it takes the time a sleeping Rufin needs to start.
+        val patience = if (known.value.state == null && known.value.problem == null) maxOf(waitMs, FIRST_WAIT) else waitMs
+        withTimeoutOrNull(patience.coerceAtMost(MAX_WAIT)) {
+            known.first { it.problem != null || (it.state != null && it.state.revision != since) }
+        }
+        val current = known.value
+        current.problem?.let { return it }
+        val state = current.state ?: return failed(Unreachable(IllegalStateException("No state yet")), host)
+        return Reply.Current(state.copy(playback = state.playback.at(current.at)))
+    }
+
+    /** The playback as it is now, when its position was true at [then]. */
+    private fun Playback.at(then: Long) = if (status != Status.Playing || live) this
+        else copy(positionMs = (positionMs + (now() - then)).let { if (durationMs > 0) it.coerceAtMost(durationMs) else it })
+
+    private suspend fun follow() {
+        var attempts = 0
+        try {
+            while (now() - lastAsked < IDLE) {
+                try {
+                    read { attempts = 0 }
+                } catch (failure: Throwable) {
+                    failure.rethrowCancellation()
+                    if (failure is Unreachable) host.wake()
+                    // Rufin takes a few seconds to start, and its streams end whenever its Controller restarts.
+                    if (failure !is Unreachable || attempts++ >= START_ATTEMPTS) known.value = Known(null, 0, failed(failure, host))
+                }
+                delay(RETRY)
+            }
+        } finally {
+            known.value = Known(null, 0, null)
+            host.release()
+        }
+    }
+
+    /** Reads the state and follows it until a stream ends or no watch asks any more. */
+    private suspend fun read(started: () -> Unit) = coroutineScope {
+        val playback = client.get("/api/playback")
+        val connect = client.get("/api/connect")
+        // 404 on a Rufin without output choice.
+        val offersOutputs = try { client.get("/api/outputs"); true } catch (_: Refused) { false }
+        val casting = castingTo(offersOutputs)
+        update { it.with(playback).with(connect, Unit).copy(outputs = offersOutputs).let { s -> s.copy(playback = s.playback.copy(castingTo = casting)) } }
+        started()
+        val children = listOf(
+            launch { client.events("/api/playback/events", "playback").collect { json -> update { it.with(json) }; outputChecks.trySend(Unit) } },
+            launch { client.events("/api/connect/events", "connect").collect { json -> update { it.with(json, Unit) } } },
+            launch {
+                for (check in outputChecks) {
+                    val name = castingTo(offersOutputs)
+                    update { it.copy(playback = it.playback.copy(castingTo = name)) }
+                    delay(OUTPUT_PAUSE)
+                }
+            },
+            launch { host.volume?.level?.collect { update { it } } },
+        )
+        launch {
+            while (now() - lastAsked < IDLE && children.take(2).all { it.isActive }) delay(1_000)
+            children.forEach { it.cancel() }
+        }
+    }
+
+    private suspend fun castingTo(offersOutputs: Boolean): String? =
+        if (offersOutputs) outputs(client.get("/api/outputs")).firstOrNull { it.selected && it.kind != "local" }?.name
+        else client.get("/api/playback/outputs").text("casting")
+
+    private fun State.with(json: JsonObject): State = copy(playback = playback(json).copy(castingTo = playback.castingTo))
+    private fun State.with(json: JsonObject, @Suppress("UNUSED_PARAMETER") connect: Unit): State = copy(
+        phoneName = json.obj("settings")?.text("name").orEmpty(),
+        connectOn = json.obj("settings")?.flag("enabled") == true,
+        peers = peers(json),
+    )
+
+    /** Takes a change in; the revision moves only when the watch would show something else. */
+    @Synchronized
+    private fun update(change: (State) -> State) {
+        val before = known.value
+        val old = before.state ?: State(revision = FIRST_REVISION.also { lastRevision = maxOf(lastRevision, it) })
+        val at = now()
+        val changed = change(old)
+        // A change that brought no new playback keeps the position it had.
+        val fresh = if (changed.playback.positionMs == old.playback.positionMs && before.state != null) changed.copy(playback = changed.playback.at(before.at)) else changed
+        val phone = host.volume?.takeIf { fresh.playback.castingTo == null }
+        val next = if (phone == null) fresh else fresh.copy(playback = fresh.playback.copy(volume = phone.level.value))
+        val expected = old.playback.at(before.at).positionMs
+        val moved = abs(expected - next.playback.positionMs) > JUMP
+        val same = before.state != null && !moved && next.still() == old.still()
+        val revision = if (same) old.revision else ++lastRevision
+        known.value = Known(next.copy(revision = revision), at, null)
+    }
+
+    private var lastRevision = 0L
+
+    private fun State.still() = copy(revision = 0, playback = playback.copy(positionMs = 0))
+
+    private fun now() = System.nanoTime() / 1_000_000
+
+    private companion object {
+        /** Starts at the clock, so a watch that remembers an older relay's revision never takes it for this one's. */
+        val FIRST_REVISION = System.currentTimeMillis()
+        const val IDLE = 45_000L
+        const val RETRY = 700L
+        const val START_ATTEMPTS = 8
+        const val FIRST_WAIT = 9_000L
+        const val MAX_WAIT = 20_000L
+        const val JUMP = 1_500L
+        const val OUTPUT_PAUSE = 2_000L
+    }
+}

@@ -1,0 +1,276 @@
+package dev.rufinwear.relay
+
+import dev.rufinwear.protocol.Command
+import dev.rufinwear.protocol.Mode
+import dev.rufinwear.protocol.Node
+import dev.rufinwear.protocol.Output
+import dev.rufinwear.protocol.Playable
+import dev.rufinwear.protocol.Problem
+import dev.rufinwear.protocol.Repeat
+import dev.rufinwear.protocol.Reply
+import dev.rufinwear.protocol.Request
+import dev.rufinwear.protocol.Row
+import dev.rufinwear.protocol.Wire
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+
+/** The phone's own volume, which is what Rufin on Android plays through while it doesn't cast. */
+interface PhoneVolume {
+    val level: StateFlow<Float>
+    fun set(level: Float)
+}
+
+/** What the relay needs of the device it runs on. */
+interface Host {
+    /** Null where Rufin's volume is the one that counts, as on a desktop. */
+    val volume: PhoneVolume?
+    val rufinInstalled: Boolean
+
+    /** Starts Rufin when it is not running, and keeps it until [release]. */
+    fun wake()
+    fun release()
+
+    /** Makes a cover [size] pixels wide at most and small enough for one message; null when it can't be read. */
+    fun shrink(image: ByteArray, size: Int): ByteArray?
+}
+
+/** Answers the watch's requests from Rufin's API. */
+class Relay(private val client: RufinClient, private val host: Host, scope: CoroutineScope) {
+    private val tracker = StateTracker(client, host, scope)
+
+    suspend fun handle(request: Request): Reply = try {
+        tracker.keep()
+        when (request) {
+            is Request.Watch -> tracker.next(request.since, request.waitMs)
+            is Request.Do -> done { if (request.peer == null) onPhone(request.command) else onPeer(request.peer!!, request.command) }
+            is Request.Browse -> browse(request)
+            is Request.Play -> done { play(request) }
+            Request.Queue -> queue()
+            is Request.Art -> art(request)
+            is Request.ContinueHere -> done {
+                client.post("/api/queue/history/restore", buildJsonObject { put("kind", "device"); put("peer", request.peer) })
+            }
+            Request.Outputs -> Reply.Outputs(outputs(client.get("/api/outputs", "discover" to true)))
+            is Request.SetOutput -> done { client.post("/api/outputs", choice(request.output)); tracker.outputChanged() }
+        }
+    } catch (failure: Throwable) {
+        failure.rethrowCancellation()
+        failed(failure, host)
+    }
+
+    fun close() = tracker.stop()
+
+    private suspend fun done(action: suspend () -> Unit): Reply { action(); return Reply.Done }
+
+    private suspend fun onPhone(command: Command) {
+        when (command) {
+            Command.PlayPause -> playback("play-pause")
+            Command.Next -> playback("next")
+            Command.Previous -> playback("previous")
+            is Command.SeekBy -> playback("seek") { put("offset_ms", command.ms) }
+            is Command.Volume -> {
+                val level = command.value.coerceIn(0f, 1f)
+                val phone = host.volume
+                if (phone != null && !tracker.casting) phone.set(level)
+                else playback("volume") { put("volume", level); put("persist", true) }
+            }
+            is Command.Shuffle -> playback("shuffle") { put("enabled", command.on) }
+            is Command.SetRepeat -> playback("repeat") { put("mode", command.mode.wire) }
+            is Command.AutoDj -> playback("auto-dj") { put("enabled", command.on) }
+            is Command.Favorite -> client.post("/api/favorite", buildJsonObject {
+                put("kind", "track"); put("uri", command.uri); put("favorite", command.on)
+            })
+            is Command.Jump -> client.post("/api/queue/activate", buildJsonObject { put("position", command.position) })
+            is Command.Sleep -> playback("sleep-timer") {
+                if (command.minutes <= 0) put("action", "off")
+                else { put("action", "start"); put("kind", "minutes"); put("value", command.minutes); put("finish_track", false) }
+            }
+        }
+    }
+
+    private suspend fun playback(action: String, body: JsonObjectBuilder.() -> Unit = {}) =
+        client.post("/api/playback/$action", buildJsonObject(body))
+
+    /** Rufin Connect carries these to the other device; it takes no relative seek, favorite or sleep timer. */
+    private suspend fun onPeer(peer: String, command: Command) {
+        val control = buildJsonObject {
+            when (command) {
+                Command.PlayPause -> put("command", "play_pause")
+                Command.Next -> put("command", "next")
+                Command.Previous -> put("command", "previous")
+                is Command.Volume -> { put("command", "volume"); put("value", command.value.coerceIn(0f, 1f)) }
+                is Command.Shuffle -> { put("command", "shuffle"); put("enabled", command.on) }
+                is Command.AutoDj -> { put("command", "auto_dj"); put("enabled", command.on) }
+                else -> throw IllegalArgumentException("Another device can't do that from here")
+            }
+        }
+        client.post("/api/connect", buildJsonObject {
+            put("action", "control"); put("peer", peer); put("command", control)
+        })
+    }
+
+    private suspend fun browse(request: Request.Browse): Reply {
+        val node = request.node
+        val q = request.query.takeIf { it.isNotBlank() }
+        // One more than asked for says whether there are more.
+        val limit = request.limit.coerceIn(1, 60)
+        val window = arrayOf<Pair<String, Any?>>("offset" to request.offset, "limit" to limit + 1, "q" to q)
+        suspend fun page(path: String, list: String, vararg extra: Pair<String, Any?>): Reply {
+            val rows = client.get(path, *window, *extra).list(list)
+            return Reply.Page(rows.take(limit).mapIndexedNotNull { index, json ->
+                row(json, request.offset + index, node, request.query)
+            }, rows.size > limit)
+        }
+        return when (node) {
+            Node.Home -> home()
+            is Node.Playlists -> page("/api/playlists", "playlists", "playlist_folder" to node.folder)
+            Node.SmartPlaylists -> page("/api/smart-playlists", "smart_playlists")
+            Node.Albums -> page("/api/albums", "albums")
+            Node.Artists -> page("/api/artists", "artists", "album_artists" to true)
+            Node.Songs -> page("/api/tracks", "tracks")
+            Node.Favorites -> page("/api/tracks", "tracks", "favorites" to true)
+            Node.Genres -> page("/api/genres", "genres")
+            Node.Radio -> radio()
+            is Node.Album -> page("/api/albums/tracks", "tracks", "id" to node.id)
+            is Node.Artist -> page("/api/artists/albums", "albums", "id" to node.id, "album_artists" to true)
+            is Node.ArtistSongs -> page("/api/artists/tracks", "tracks", "id" to node.id, "album_artists" to true)
+            is Node.Genre -> page("/api/genres/tracks", "tracks", "id" to node.id)
+            is Node.Playlist -> page("/api/playlists/entries", "entries", "id" to node.id)
+            is Node.SmartPlaylist -> page("/api/smart-playlists/tracks", "tracks", "id" to node.id)
+            Node.Search -> search(request.query)
+        }
+    }
+
+    private suspend fun home(): Reply = Reply.Page(client.get("/api/home").list("sections").flatMap { section ->
+        val title = section.text("title").orEmpty()
+        val tiles = section.list("tiles").mapNotNull { tile ->
+            val entry = tile.long("entry")?.toInt() ?: return@mapNotNull null
+            Row("m$entry", tile.text("title").orEmpty(), play = Playable.Mix(entry), section = title)
+        }
+        // The Showcase repeats albums the other sections or the library have; on a watch it only pushes them down.
+        val items = if (section.text("block") == "Showcase") emptyList() else section.list("items").take(HOME_ROWS)
+        tiles + items.mapIndexedNotNull { index, json -> row(json, index, null, section = title) }
+    }.unique(), false)
+
+    private suspend fun radio(): Reply {
+        val page = client.get("/api/stations")
+        return Reply.Page((page.list("stations").map { stationRow(it, "Your stations") } +
+            page.list("suggested").map { stationRow(it, "Suggested") }).take(60), false)
+    }
+
+    private suspend fun search(query: String): Reply {
+        if (query.isBlank()) return Reply.Page(emptyList(), false)
+        val found = client.get("/api/search", "q" to query)
+        // Rufin after 0.22 answers sections; 0.22 answers one list of each kind.
+        val sections = found.list("sections").map { section ->
+            section.text("title").orEmpty() to (section.list("rows") to section.list("stations"))
+        }.ifEmpty {
+            listOf("Songs" to "tracks", "Albums" to "albums", "Artists" to "artists").map { (title, list) -> title to (found.list(list) to emptyList()) }
+        }
+        return Reply.Page(sections.flatMap { (title, found) ->
+            val (rows, stations) = found
+            rows.take(SEARCH_ROWS).mapIndexedNotNull { index, json -> row(json, index, null, section = title) } +
+                stations.take(SEARCH_ROWS).map { stationRow(it, title) }
+        }.unique(), false)
+    }
+
+    /** A list needs each row's key once. */
+    private fun List<Row>.unique() = distinctBy { it.section to it.key }.map { it.copy(key = "${it.section}/${it.key}") }
+
+    private suspend fun play(request: Request.Play) {
+        val mode = request.mode.name.lowercase()
+        // Rufin has no "play this shuffled": a collection plays in the order the shuffle setting says.
+        if (request.shuffle) onPhone(Command.Shuffle(true))
+        when (val what = request.what) {
+            is Playable.Track -> client.post("/api/queue", buildJsonObject {
+                putJsonArray("uris") { add(what.uri) }; put("mode", mode)
+            })
+            is Playable.Mix -> {
+                // This route alone takes no request without its source.
+                val source = client.get("/api/sources").text("selected") ?: throw Refused(400, "No source selected")
+                val played = client.post("/api/home/quick-mix", buildJsonObject { put("source", source); put("entry", what.entry) })
+                if (played.value("played") != null && !played.flag("played")) throw Refused(404, "Nothing matches this mix")
+            }
+            is Playable.Station -> client.post("/api/queue/station", buildJsonObject {
+                if (what.key != null) put("key", what.key) else put("listed", what.listed)
+            })
+            is Playable.Page -> client.post("/api/queue/${what.node.queueRoute}", buildJsonObject {
+                what.node.id?.let { put("id", it) }
+                if (what.node is Node.Artist || what.node is Node.ArtistSongs) put("album_artists", true)
+                if (what.node == Node.Favorites) put("favorites", true)
+                if (what.query.isNotBlank()) put("q", what.query)
+                what.anchor?.let { put("anchor_uri", it) }
+                what.entry?.let { put("anchor_entry", it) }
+                put("mode", mode)
+            })
+        }
+    }
+
+    private suspend fun queue(): Reply {
+        val queue = client.get("/api/queue", "limit" to 100)
+        val rows = queue.list("window").mapNotNull { item ->
+            val position = item.long("position") ?: return@mapNotNull null
+            val track = item.obj("track") ?: return@mapNotNull null
+            Row("q$position", track.text("title").orEmpty(), track.text("artist").orEmpty(), artUri(track.text("uri")), uri = track.text("uri"))
+        }
+        val first = queue.list("window").firstOrNull()?.long("position")?.toInt() ?: 0
+        return Reply.QueueRows(rows, first, queue.long("current_index")?.toInt(), queue.long("total")?.toInt() ?: rows.size)
+    }
+
+    private suspend fun art(request: Request.Art): Reply {
+        val size = request.size.coerceIn(24, 480)
+        val value = request.key.drop(2)
+        val name = if (request.key.startsWith("p:")) "picture" else "uri"
+        val image = client.bytes("/api/artwork", name to value, "size" to size)
+            ?.let { if (it.size <= Wire.MAX_REPLY / 3) it else host.shrink(it, size) }
+        return if (image == null || image.size > Wire.MAX_REPLY) Reply.Image(ByteArray(0)) else Reply.Image(image)
+    }
+
+    private fun choice(output: Output): JsonObject = buildJsonObject {
+        put("kind", output.kind)
+        output.id?.let { put("id", it) }
+        if (output.kind == "remote") { put("name", output.name); put("protocol", output.protocol) }
+    }
+
+    private companion object {
+        const val HOME_ROWS = 6
+        const val SEARCH_ROWS = 8
+    }
+}
+
+internal val Repeat.wire get() = name.lowercase()
+
+private val Node.queueRoute get() = when (this) {
+    is Node.Album -> "album"
+    is Node.Artist, is Node.ArtistSongs -> "artist"
+    is Node.Genre -> "genre"
+    is Node.Playlist -> "playlist"
+    is Node.SmartPlaylist -> "smart-playlist"
+    Node.Songs, Node.Favorites -> "source"
+    else -> throw IllegalArgumentException("This page does not play")
+}
+
+private val Node.id get() = when (this) {
+    is Node.Album -> id
+    is Node.Artist -> id
+    is Node.ArtistSongs -> id
+    is Node.Genre -> id
+    is Node.Playlist -> id
+    is Node.SmartPlaylist -> id
+    else -> null
+}
+
+internal fun failed(failure: Throwable, host: Host): Reply.Failed = when (failure) {
+    is NotSignedIn -> Reply.Failed(Problem.NotApproved)
+    is Unreachable -> Reply.Failed(if (host.rufinInstalled) Problem.NotRunning else Problem.NotInstalled)
+    else -> failure.message.orEmpty().let {
+        Reply.Failed(if (it.contains("No source selected", ignoreCase = true)) Problem.NoSource else Problem.Failed, it)
+    }
+}

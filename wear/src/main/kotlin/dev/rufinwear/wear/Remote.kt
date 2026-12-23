@@ -1,0 +1,212 @@
+package dev.rufinwear.wear
+
+import android.graphics.BitmapFactory
+import android.os.SystemClock
+import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dev.rufinwear.protocol.Command
+import dev.rufinwear.protocol.Mode
+import dev.rufinwear.protocol.Output
+import dev.rufinwear.protocol.Peer
+import dev.rufinwear.protocol.Playable
+import dev.rufinwear.protocol.Playback
+import dev.rufinwear.protocol.Reply
+import dev.rufinwear.protocol.Request
+import dev.rufinwear.protocol.State
+import dev.rufinwear.protocol.Status
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** What the watch knows: the phone's state, and which device its buttons act on. */
+data class Remote(
+    val state: State? = null,
+    val trouble: Trouble? = null,
+    /** The paired device that is controlled; the phone when null. */
+    val target: String? = null,
+    /** When [state] came, on the watch's own clock: the two clocks never have to agree. */
+    val at: Long = 0,
+    /** The volume last set for a paired device. Rufin Connect doesn't say what it is before that. */
+    val peerVolume: Map<String, Float> = emptyMap(),
+) {
+    val peer: Peer? get() = target?.let { id -> state?.peers?.firstOrNull { it.id == id } }
+
+    /** What the player shows, for the phone and for a paired device alike. */
+    val playback: Playback get() = peer?.let {
+        Playback(if (it.playing) Status.Playing else if (it.hasSession) Status.Paused else Status.Stopped,
+            it.title, it.artist, art = it.art, volume = peerVolume[it.id])
+    } ?: state?.playback ?: Playback()
+
+    fun position(now: Long): Long = playback.run {
+        if (status != Status.Playing || durationMs <= 0) positionMs else (positionMs + now - at).coerceIn(0, durationMs)
+    }
+}
+
+class RemoteModel(private val link: PhoneLink) : ViewModel() {
+    private val remote = MutableStateFlow(Remote())
+    val now: StateFlow<Remote> = remote.asStateFlow()
+
+    /** One line for the person: what an action did or why it failed. */
+    private val notices = Channel<String>(Channel.CONFLATED)
+    val notice = notices
+
+    /** Follows the phone for as long as it runs, which is while the app shows. */
+    suspend fun follow(ambient: () -> Boolean) {
+        while (true) {
+            val since = remote.value.takeIf { it.trouble == null }?.state?.revision ?: 0
+            read(Request.Watch(since, WAIT))
+            if (remote.value.trouble != null) delay(RETRY)
+            else if (ambient()) delay(AMBIENT_PAUSE)
+        }
+    }
+
+    private suspend fun read(request: Request.Watch) = try {
+        val state = (link.get(request) as Reply.Current).state
+        remote.update {
+            // A device that left the profile can't be the one controlled.
+            it.copy(state = state, trouble = null, at = clock(), target = it.target?.takeIf { id -> state.peers.any { peer -> peer.id == id } })
+        }
+    } catch (failure: Exception) {
+        if (failure is CancellationException) throw failure
+        remote.update { it.copy(trouble = failure.trouble()) }
+    }
+
+    private var confirm: Job? = null
+
+    /** Shows [guess] at once, does [action], and then reads what came of it. */
+    private fun act(guess: (Remote) -> Remote = { it }, done: String? = null, action: suspend () -> Unit) {
+        remote.update { guess(it) }
+        viewModelScope.launch {
+            try {
+                action()
+                done?.let(notices::trySend)
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                notices.trySend(failure.trouble().line())
+            }
+            // The state follows by itself; this only takes back a guess that turned out wrong.
+            confirm?.cancel()
+            confirm = viewModelScope.launch { delay(CONFIRM); read(Request.Watch()) }
+        }
+    }
+
+    private fun guess(change: Playback.() -> Playback): (Remote) -> Remote = { remote ->
+        remote.state?.let { state ->
+            val here = state.playback.copy(positionMs = remote.copy(target = null).position(clock()))
+            remote.copy(state = state.copy(playback = here.change()), at = clock())
+        } ?: remote
+    }
+
+    private fun command(command: Command, change: (Playback.() -> Playback)? = null) {
+        val target = remote.value.target
+        act(if (change != null && target == null) guess(change) else { it -> it }) { link.get(Request.Do(command, target)) }
+    }
+
+    fun playPause() {
+        val peer = remote.value.peer
+        if (peer == null) return command(Command.PlayPause) { copy(status = if (status == Status.Playing) Status.Paused else Status.Playing) }
+        act({ it.copy(state = it.state?.copy(peers = it.state.peers.map { p -> if (p.id == peer.id) p.copy(playing = !p.playing) else p })) }) {
+            link.get(Request.Do(Command.PlayPause, peer.id))
+        }
+    }
+
+    fun next() = command(Command.Next)
+    fun previous() = command(Command.Previous)
+    fun seekBy(ms: Long) = command(Command.SeekBy(ms)) { copy(positionMs = (positionMs + ms).coerceIn(0, maxOf(0, durationMs))) }
+    fun shuffle(on: Boolean) = command(Command.Shuffle(on)) { copy(shuffle = on) }
+    fun repeat(mode: dev.rufinwear.protocol.Repeat) = command(Command.SetRepeat(mode)) { copy(repeat = mode) }
+    fun autoDj(on: Boolean) = command(Command.AutoDj(on)) { copy(autoDj = on) }
+    fun sleep(minutes: Int) = command(Command.Sleep(minutes)) { copy(sleeping = minutes > 0) }
+    fun jump(position: Int) = command(Command.Jump(position))
+    fun favorite() {
+        val playing = remote.value.state?.playback ?: return
+        val uri = playing.uri ?: return
+        command(Command.Favorite(uri, !playing.favorite)) { copy(favorite = !favorite) }
+    }
+
+    private var sendingVolume: Job? = null
+
+    /** Moves the volume by [change] of its range; the last of many quick turns is what the phone gets. */
+    fun turnVolume(change: Float) {
+        val current = remote.value
+        val level = ((current.playback.volume ?: if (current.target != null) PEER_START else return) + change).coerceIn(0f, 1f)
+        setVolume(level)
+    }
+
+    private fun setVolume(level: Float) {
+        val target = remote.value.target
+        remote.update {
+            if (target != null) it.copy(peerVolume = it.peerVolume + (target to level)) else guess { copy(volume = level) }(it)
+        }
+        val before = sendingVolume
+        sendingVolume = viewModelScope.launch {
+            before?.cancel()
+            delay(VOLUME_PAUSE)
+            act { link.get(Request.Do(Command.Volume(level), target)) }
+        }
+    }
+
+    fun control(peer: String?) = remote.update { it.copy(target = peer) }
+
+    /** The library plays on the phone, so that is what the player shows from then on. */
+    fun play(what: Playable, mode: Mode = Mode.Replace, shuffle: Boolean = false) {
+        if (mode == Mode.Replace) control(null)
+        act(done = when (mode) { Mode.Replace -> null; Mode.Next -> "Plays next"; Mode.Append -> "Added to queue" }) {
+            link.get(Request.Play(what, mode, shuffle))
+        }
+    }
+
+    fun continueHere(peer: String) {
+        control(null)
+        act(done = "Playing on phone") { link.get(Request.ContinueHere(peer)) }
+    }
+
+    fun choose(output: Output) = act(done = "Plays on ${output.name}") { link.get(Request.SetOutput(output)) }
+
+    fun openOnPhone() = act(done = "Look at your phone") { link.openOnPhone() }
+
+    suspend fun ask(request: Request): Reply = link.get(request)
+
+    private class Cover(val image: ImageBitmap?)
+    private val covers = LruCache<String, Cover>(48)
+
+    /** The cover [key] about [size] pixels wide, or null when there is none. */
+    suspend fun cover(key: String, size: Int): ImageBitmap? {
+        val id = "$size $key"
+        covers[id]?.let { return it.image }
+        val bytes = try { (link.get(Request.Art(key, size)) as Reply.Image).bytes } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            return null
+        }
+        val image = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
+        covers.put(id, Cover(image))
+        return image
+    }
+
+    fun clock() = SystemClock.elapsedRealtime()
+
+    private companion object {
+        const val WAIT = 5_000L
+        const val RETRY = 2_000L
+        const val AMBIENT_PAUSE = 20_000L
+        const val CONFIRM = 1_500L
+        const val VOLUME_PAUSE = 90L
+
+        /** Where the volume of a device that has not said its own starts: low, so nobody is startled. */
+        const val PEER_START = 0.2f
+    }
+}
+
+fun Throwable.trouble(): Trouble = (this as? TroubleException)?.trouble
+    ?: Trouble.Rufin(dev.rufinwear.protocol.Problem.Failed, message.orEmpty())
