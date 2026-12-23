@@ -178,6 +178,7 @@ class LiveRelayTest {
         other.handle(Request.Do(Command.Shuffle(false)))
         assertEquals(Reply.Done, other.handle(Request.Play(album.play!!)))
         fun State.peer(): Peer = peers.single()
+        until("they found each other") { it.peers.any(Peer::reachable) }
         val peer = until("the watch sees it play") { it.peer().playing && it.peer().title == "Hallway" }.peer()
         assertTrue(peer.reachable); assertEquals("Desktop", peer.name); assertEquals("The Paper Kites Club", peer.artist)
         done(Request.Do(Command.PlayPause, peer.id)); untilThere("paused") { it.status == Status.Paused }
@@ -191,6 +192,24 @@ class LiveRelayTest {
         untilPlaying("its queue plays here") { it.title.startsWith("A Very Long") && it.status == Status.Playing && it.queueTotal == 3 }
         untilThere("it paused") { it.status == Status.Paused }
         other.close(); scope.cancel()
+    }
+
+    /** Rufin 0.22.0 has no outputs to choose from. */
+    @Test fun `the phone's music moves to another device and back`() = live {
+        assumeTrue("This Rufin offers no outputs", state().outputs)
+        assertEquals(Reply.Done, ask(Request.Play(rows(Node.Albums).first { it.title == "Rooms Without Doors" }.play!!)))
+        untilPlaying("it plays") { it.title == "Hallway" && it.status == Status.Playing }
+        suspend fun outputs() = (ask(Request.Outputs) as Reply.Outputs).outputs
+        val here = outputs().single { it.selected }
+        val desktop = outputs().first { it.name == "Desktop" }
+        done(Request.SetOutput(desktop))
+        try {
+            untilPlaying("it plays there") { it.castingTo == "Desktop" && it.status == Status.Playing }
+            assertEquals("Desktop", outputs().single { it.selected }.name)
+            done(Request.Do(Command.PlayPause)); untilPlaying("paused there") { it.status == Status.Paused }
+            done(Request.Do(Command.PlayPause)); untilPlaying("playing there") { it.status == Status.Playing }
+        } finally { done(Request.SetOutput(here)) }
+        untilPlaying("it is back") { it.castingTo == null }
     }
 
     @Test fun `quick connect signs in once its code is approved, and a removed session is told`() = live {
