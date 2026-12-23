@@ -38,6 +38,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -48,18 +50,20 @@ class PlayerTile : TileService() {
 
     override fun onTileRequest(request: RequestBuilders.TileRequest): ListenableFuture<Tile> = CallbackToFutureAdapter.getFuture { answer ->
         scope.launch {
-            // The system waits ten seconds for a tile at most.
-            var trouble: Trouble = Trouble.NoAnswer
-            val playback = try {
-                withTimeoutOrNull(8_000) { read(pressed(request.currentState.lastClickableId)) }
-            } catch (failure: TroubleException) {
-                trouble = failure.trouble
-                null
-            }
+            val (playback, trouble) = load(link, pressed(request.currentState.lastClickableId))
             answer.set(Tile.Builder().setResourcesVersion(RESOURCES).setFreshnessIntervalMillis(FRESH)
                 .setTileTimeline(Timeline.fromLayoutElement(layout(request.deviceConfiguration, playback, trouble))).build())
         }
         "tile"
+    }
+
+    /** What plays after [button], or why that is not known. It always answers: a tile without one stays blank. */
+    internal suspend fun load(link: PhoneLink, button: String): Pair<Playback?, Trouble> = try {
+        // The system waits ten seconds at most.
+        withTimeoutOrNull(8_000) { read(link, button) } to Trouble.NoAnswer
+    } catch (failure: Exception) {
+        currentCoroutineContext().ensureActive()
+        null to failure.trouble()
     }
 
     /**
@@ -74,7 +78,7 @@ class PlayerTile : TileService() {
         return id.substringBefore('#')
     }
 
-    private suspend fun read(clicked: String): Playback {
+    private suspend fun read(link: PhoneLink, clicked: String): Playback {
         val command = when (clicked) { TOGGLE -> Command.PlayPause; NEXT -> Command.Next; PREVIOUS -> Command.Previous; else -> null }
         val before = (link.get(Request.Watch()) as Reply.Current).state
         if (command == null) return before.playback

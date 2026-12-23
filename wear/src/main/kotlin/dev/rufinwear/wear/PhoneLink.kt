@@ -11,7 +11,10 @@ import dev.rufinwear.protocol.Problem
 import dev.rufinwear.protocol.Reply
 import dev.rufinwear.protocol.Request
 import dev.rufinwear.protocol.Wire
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
@@ -56,6 +59,11 @@ class WearLink(private val context: Context) : PhoneLink {
     } catch (_: TimeoutCancellationException) {
         phone = null
         throw TroubleException(Trouble.NoAnswer)
+    } catch (_: CancellationException) {
+        // Either nobody waits any more, or Play services dropped the request, which must not end what waits for it.
+        currentCoroutineContext().ensureActive()
+        phone = null
+        throw TroubleException(Trouble.NoPhone)
     } catch (_: ApiException) {
         phone = null
         throw TroubleException(Trouble.NoPhone)

@@ -58,6 +58,16 @@ class TileTest {
         assertEquals("", service.pressed(""))
     }
 
+    @Test fun `it answers whatever goes wrong`() = kotlinx.coroutines.runBlocking {
+        fun link(failure: Exception) = object : PhoneLink {
+            override suspend fun ask(request: dev.rufinwear.protocol.Request) = throw failure
+            override suspend fun openOnPhone() = Unit
+        }
+        assertEquals(null to Trouble.NoPhone, service.load(link(TroubleException(Trouble.NoPhone)), "next"))
+        assertEquals(null, service.load(link(IllegalStateException("odd")), "").first)
+        assertEquals(null, service.load(link(kotlinx.coroutines.CancellationException("dropped")), "").first)
+    }
+
     @Test fun `it shows what plays, and says when the phone is away`() {
         assertTrue(render("tile", Playback(Status.Playing, "Lantern Row", "Nadia Oyelaran")).height > 0)
         assertTrue(render("tile-away", null).height > 0)

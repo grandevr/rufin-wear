@@ -142,6 +142,13 @@ class EdgeCasesTest {
         assertEquals(sent.sorted(), sent)
     }
 
+    @Test fun `a seek past the end stays in the song`() {
+        val phone = Phone(); val model = show(phone)
+        ui.runOnUiThread { model.seekTo(180_000) }
+        ui.waitUntil(5_000) { Thread.sleep(20); ui.waitForIdle(); phone.asked.any { it is Request.Do } }
+        assertEquals(Command.SeekTo(178_000), (phone.asked.first { it is Request.Do } as Request.Do).command)
+    }
+
     @Test fun `a raised wrist shows at once what plays now`() {
         val phone = Phone()
         val model = show(phone)

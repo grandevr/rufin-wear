@@ -143,7 +143,11 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
     fun previous() = command(Command.Previous)
     fun seekBy(ms: Long) = command(Command.SeekBy(ms)) { copy(positionMs = (positionMs + ms).coerceIn(0, maxOf(0, durationMs))) }
 
-    fun seekTo(ms: Long) = command(Command.SeekTo(ms)) { copy(positionMs = ms) }
+    /** Goes to [ms], or just before the end: a finger that slips past it means the end of this song, not the next one. */
+    fun seekTo(ms: Long) {
+        val to = ms.coerceIn(0, maxOf(0, (remote.value.state?.playback?.durationMs ?: 0) - BEFORE_END))
+        command(Command.SeekTo(to)) { copy(positionMs = to) }
+    }
 
     /** What a long press on the skip buttons does. Another device shows no progress, so a notice tells that it moved. */
     fun skip(forward: Boolean) {
@@ -264,6 +268,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
         const val NEAR = 3
         const val AMBIENT_PAUSE = 20_000L
         const val CONFIRM = 1_500L
+        const val BEFORE_END = 2_000L
         const val VOLUME_SETTLES = 1_200L
 
         /** Where the volume of a device that has not said its own starts: low, so nobody is startled. */
