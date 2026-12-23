@@ -1,64 +1,37 @@
 # Rufin Wear
 
-A Wear OS remote for [Rufin](https://github.com/rufin-app/rufin). It controls playback on your phone and on the other
-devices in your Rufin Connect profile, and picks music from your library and playlists.
+Control [Rufin](https://github.com/rufin-app/rufin) from your Wear OS watch.
 
-It is an independent project and not part of Rufin.
+![The player, the library, an album, and another device being controlled](docs/screens.png)
 
-## Install
+- Play, pause, skip and change the volume with the crown
+- Browse your playlists and library, or search, and play what you pick on your phone
+- Control the other devices in your Rufin Connect profile, or move their music to your phone
+- Open the queue, mark favorites, and set shuffle, repeat or a sleep timer
+- Add a tile for quick access from the watch face
 
-You need Rufin on an Android phone (8 or later), and a watch with Wear OS 3 or later paired to that phone.
+## Set up
 
-1. Install `rufin-wear-phone.apk` on the phone.
-2. Install `rufin-wear-watch.apk` on the watch: turn on wireless debugging in the watch's developer options, then
-   `adb pair <address shown while pairing>`, `adb connect <address>` and `adb -s <address> install rufin-wear-watch.apk`.
-3. In Rufin on the phone, open the Controller page and switch on Enable Controller. "Allow remote connections" can stay off.
-4. Open Rufin Wear on the phone. It shows a six-digit code; approve it in Rufin under Quick Connect.
+You need Rufin on your Android phone and a watch with Wear OS 3 or later.
 
-Both apps have to come from the same build. They share an application ID and a signing key, and Wear OS lets only such
-apps talk to each other.
+1. Install the phone app on your phone and the watch app on your watch. Use the same version of both.
+   The watch app has to be [sent over from a computer](https://developer.android.com/training/wearables/get-started/debugging) with `adb install`.
+2. In Rufin, open the **Controller** page and turn on **Enable Controller**.
+3. Open Rufin Wear on your phone. It shows a six-digit code.
+4. In Rufin, choose **Approve** next to **Quick Connect** and enter the code.
 
-## Use
+Then open Rufin Wear on your watch.
 
-- The player is the first screen. The crown turns the volume.
-- Swipe left for the library: search, home, playlists, albums, artists and the rest.
-- Tap to play. Hold for play next and add to queue.
-- The buttons at the bottom open the devices, the queue, and more (favorite, shuffle, repeat, seek, sleep timer, Auto DJ).
-- Pick a device to control it instead of the phone. The phone button then moves its queue to the phone.
-- There is a tile with the transport.
+## Tips
 
-## What it cannot do
+- Swipe left from the player to reach your library.
+- Hold a song, album or playlist to play it next or add it to the queue.
+- Tap the devices button to choose what you control.
 
-- Rufin Connect tells what another device plays, but not its position, volume or queue. The player shows no progress for
-  such a device, and the first turn of the crown starts from a volume of 20%.
-- Music picked in the library always plays on the phone.
-- Sending the phone's playback to another device needs a Rufin newer than 0.22.0. The choice appears once Rufin offers it.
-- The watch does not play music itself, and it needs the phone in reach.
+## Good to know
 
-## How it works
+- Music plays on your phone or your other devices, not on the watch. Keep your phone nearby.
+- Music you pick from the library always plays on your phone.
+- For other devices, the watch shows the song but not how far along it is.
 
-    watch app  <- Wear Data Layer ->  phone app  <- HTTP on 127.0.0.1 ->  Rufin  <- Rufin Connect ->  other devices
-
-| Module | What it is |
-| --- | --- |
-| `protocol` | The messages between the two apps |
-| `relay` | Answers them from Rufin's Controller API; plain Kotlin, no Android |
-| `mobile` | The phone app: setup, and a service the watch wakes |
-| `wear` | The watch app and the tile |
-
-## Build
-
-`./gradlew :mobile:assembleRelease :wear:assembleRelease` with JDK 21 and the Android SDK.
-
-`signing/debug.keystore` is a public key for test builds. Anyone with this repository can sign with it, so use a key of
-your own before you publish the apps.
-
-## Test
-
-Without a Rufin, `./gradlew test` runs what needs none and skips the rest. For the live tests, run two Rufins paired in one
-Rufin Connect profile, whose libraries hold the albums and the playlist the tests name, and set:
-
-    RUFIN_LIVE_URL=http://127.0.0.1:1717        RUFIN_LIVE_TOKEN=...
-    RUFIN_LIVE_PEER_URL=http://127.0.0.1:1818   RUFIN_LIVE_PEER_TOKEN=...
-
-The tests change what those Rufins play. They save a picture of each screen to `wear/build/screens`.
+Rufin Wear is an independent project and is not made by the Rufin team.
