@@ -67,15 +67,27 @@ sealed interface Setup {
     data class Broken(val message: String) : Setup
 }
 
+/** The watch's side: whether one is there and has the watch app. */
+sealed interface Watch {
+    data object Checking : Watch
+    data class Ready(val name: String) : Watch
+    data class WithoutApp(val name: String) : Watch
+    data object None : Watch
+}
+
 class SetupActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             MaterialTheme(if (isSystemInDarkTheme()) Dark else Light) {
-                Surface(Modifier.fillMaxSize()) { Screen(application as App, ::openRufin) }
+                Surface(Modifier.fillMaxSize()) { Screen(application as App, ::openRufin, ::openHelp) }
             }
         }
+    }
+
+    private fun openHelp() {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(HELP))) }
     }
 
     private fun openRufin() {
@@ -109,10 +121,20 @@ private suspend fun check(app: App): Setup {
     }
 }
 
+private suspend fun findWatch(app: App): Watch = try {
+    val ready = Wearable.getCapabilityClient(app).getCapability(Wire.WATCH_CAPABILITY, CapabilityClient.FILTER_ALL).await().nodes.firstOrNull()
+    if (ready != null) Watch.Ready(ready.displayName)
+    else Wearable.getNodeClient(app).connectedNodes.await().firstOrNull()?.let { Watch.WithoutApp(it.displayName) } ?: Watch.None
+} catch (failure: Exception) {
+    if (failure is CancellationException) throw failure
+    // This phone has no Wear OS support, as one that never had a watch.
+    Watch.None
+}
+
 @Composable
-private fun Screen(app: App, openRufin: () -> Unit) {
+private fun Screen(app: App, openRufin: () -> Unit, openHelp: () -> Unit) {
     var setup by remember { mutableStateOf<Setup>(Setup.Checking) }
-    var watch by remember { mutableStateOf<String?>(null) }
+    var watch by remember { mutableStateOf<Watch>(Watch.Checking) }
     var port by rememberSaveable { mutableStateOf(app.store.port.toString()) }
     var round by remember { mutableIntStateOf(0) }
     val owner = LocalLifecycleOwner.current
@@ -124,10 +146,7 @@ private fun Screen(app: App, openRufin: () -> Unit) {
     LaunchedEffect(owner) {
         owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                watch = try {
-                    Wearable.getCapabilityClient(app).getCapability(Wire.WATCH_CAPABILITY, CapabilityClient.FILTER_ALL)
-                        .await().nodes.firstOrNull()?.displayName
-                } catch (failure: Exception) { if (failure is CancellationException) throw failure; null }
+                watch = findWatch(app)
                 delay(5_000)
             }
         }
@@ -135,11 +154,11 @@ private fun Screen(app: App, openRufin: () -> Unit) {
     SetupScreen(setup, watch, port, { typed ->
         port = typed.filter(Char::isDigit).take(5)
         port.toIntOrNull()?.takeIf { it in 1..65535 }?.let { app.store.port = it; round++ }
-    }, openRufin)
+    }, openRufin, openHelp)
 }
 
 @Composable
-fun SetupScreen(setup: Setup, watch: String?, port: String, onPort: (String) -> Unit, openRufin: () -> Unit) {
+fun SetupScreen(setup: Setup, watch: Watch, port: String, onPort: (String) -> Unit, openRufin: () -> Unit, openHelp: () -> Unit) {
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -162,8 +181,13 @@ fun SetupScreen(setup: Setup, watch: String?, port: String, onPort: (String) -> 
                 is Setup.Ready -> Step("Connected to Rufin", if (setup.device.isEmpty()) "Your watch can control it." else "Your watch can control “${setup.device}” and the devices in its Rufin Connect profile.")
                 is Setup.Broken -> Step("Rufin reported a problem", setup.message) { Button(openRufin) { Text("Open Rufin") } }
             }
-            if (watch != null) Step("Watch found", "Open Rufin Wear on $watch.")
-            else Step("Install the watch app", "No paired watch with Rufin Wear on it was found. Both apps have to come from the same release.")
+            when (watch) {
+                Watch.Checking -> Step("Looking for your watch…", "")
+                is Watch.Ready -> Step("Watch ready", "Open Rufin Wear on ${watch.name}.")
+                is Watch.WithoutApp -> Step("Rufin Wear isn't on your watch yet", "${watch.name} is connected. Install the watch app on it from a computer. " +
+                    "This changes by itself once the app is there.") { Button(openHelp) { Text("How to connect the watch") } }
+                Watch.None -> Step("No watch connected", "Check that your Wear OS watch is on, nearby and paired with this phone.")
+            }
         }
     }
 }
@@ -190,5 +214,6 @@ private fun Step(title: String, text: String, action: @Composable () -> Unit = {
     }
 }
 
+private const val HELP = "https://developer.android.com/training/wearables/get-started/debugging"
 private val Light = lightColorScheme(primary = Color(0xFF7A3E6B), onPrimary = Color.White)
 private val Dark = darkColorScheme(primary = Color(0xFFF6D9A8), onPrimary = Color(0xFF3A2440))
