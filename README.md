@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="80" alt="">
+
 # Rufin Wear
 
 Control [Rufin](https://github.com/rufin-app/rufin) from your Wear OS watch.
@@ -25,7 +27,7 @@ Then open Rufin Wear on your watch.
 ## Tips
 
 - Swipe left from the player to reach your library.
-- Hold the next or previous button to skip 20 seconds. On another device the music pauses for a moment while it skips, and your phone must not be playing.
+- Hold the next or previous button to skip 20 seconds.
 - Hold a song, album or playlist to play it next or add it to the queue.
 - Tap the devices button to choose what you control.
 
@@ -33,6 +35,15 @@ Then open Rufin Wear on your watch.
 
 - Music plays on your phone or your other devices, not on the watch. Keep your phone nearby.
 - Music you pick from the library always plays on your phone.
-- For other devices, the watch shows the song but not how far along it is.
+
+## Why is there no progress bar for my other devices?
+
+When you press play on your computer, your computer is in charge of the music. Rufin tells your phone and watch which song is playing there, but not how far along it is.
+
+You can still hold next or previous to skip 20 seconds. The app pauses the music for a moment to find out where the song is, then skips and carries on. Rufin only shares this while your phone isn't playing anything itself.
+
+To get the progress bar and normal seeking, let your phone take charge: open **More** and tap **Take over**. The sound stays on your computer. This needs Rufin 0.23.0 or later on both devices.
+
+This is about who controls the music, not where it comes from. It works the same if your devices stream from a server such as Navidrome.
 
 Rufin Wear is an independent project and is not made by the Rufin team.

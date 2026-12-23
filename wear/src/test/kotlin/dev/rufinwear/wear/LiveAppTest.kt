@@ -233,7 +233,19 @@ class LiveAppTest(private val size: Int) {
         hold("Next"); await("+20 seconds"); shot("skip")
         desktop.until("the desktop skipped on") { it.status == Status.Playing && it.positionMs - from in 18_000..32_000 }
         assertTrue(desktop.now().title.startsWith("A Very Long"))
-        press("More"); await("Continue on phone"); shot("more-desktop")
+        val offered = (runBlocking { phone.handle(Request.Watch()) } as Reply.Current).state.outputs
+        if (offered) {
+            press("More"); await("Take over"); shot("more-desktop"); tapRow("Take over")
+            phone.until("the phone took over") { it.castingTo == "Desktop" && it.title.startsWith("A Very Long") && it.status == Status.Playing }
+            assertEquals(Status.Playing, desktop.now().status)
+            await("On Desktop"); await(hasContentDescription("Queue")); shot("player-taken")
+            val here = (runBlocking { phone.handle(Request.Outputs) } as Reply.Outputs).outputs.first { it.kind == "local" }
+            runBlocking { phone.handle(Request.SetOutput(here)) }; phone.until("back on the phone") { it.castingTo == null }
+            if (phone.now().status == Status.Playing) runBlocking { phone.handle(Request.Do(Command.PlayPause)) }
+            runBlocking { desktop.handle(Request.Do(Command.PlayPause)) }; desktop.until("the desktop plays its own") { it.status == Status.Playing }
+            press("Devices"); await("Control"); tapRow("Desktop"); await("On Desktop")
+        }
+        press("More"); await("Continue on phone"); if (!offered) shot("more-desktop")
         tapRow("Continue on phone"); phone.until("continued here") { it.title.startsWith("A Very Long") }
         desktop.until("it paused there") { it.status == Status.Paused }
     }

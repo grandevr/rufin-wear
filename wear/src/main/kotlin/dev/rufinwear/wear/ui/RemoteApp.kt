@@ -75,7 +75,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
                     RemoteTheme(seed) { QueueScreen(model, "${playing?.uri} ${playing?.queuePosition}" to (playing?.queueTotal ?: 0), ::toPlayer) }
                 }
                 composable(DEVICES) { RemoteTheme(seed) { DevicesScreen(model, remote, ::toPlayer) } }
-                composable(MORE) { RemoteTheme(seed) { MoreScreen(model, remote, { navigation.navigate(QUEUE) }) } }
+                composable(MORE) { RemoteTheme(seed) { MoreScreen(model, remote, { navigation.navigate(QUEUE) }, ::toPlayer) } }
                 composable("$BROWSE/{page}/{title}/{query}") { entry ->
                     val arguments = entry.arguments!!
                     RemoteTheme(seed) {

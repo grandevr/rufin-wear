@@ -174,6 +174,11 @@ class RemoteModel(private val link: PhoneLink) : ViewModel() {
         }
     }
 
+    fun takeOver(peer: Peer) = act(done = "Taken over") {
+        link.get(Request.TakeOver(peer.id))
+        control(null)
+    }
+
     fun continueHere(peer: String) {
         control(null)
         act(done = "Playing on phone") { link.get(Request.ContinueHere(peer)) }

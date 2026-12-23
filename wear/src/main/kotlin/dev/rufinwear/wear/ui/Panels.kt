@@ -108,7 +108,7 @@ private fun Note(text: String) = Text(text, Modifier.fillMaxWidth(), style = Mat
 
 /** Everything the player has no room for. */
 @Composable
-fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit) {
+fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, close: () -> Unit) {
     val playback = remote.playback
     val peer = remote.peer
     ListScreen { spec ->
@@ -122,9 +122,14 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit) {
             }
         }
         if (peer != null) {
+            if (remote.state?.outputs == true) item {
+                ListRow("Take over", { model.takeOver(peer); close() }, spec, "Full controls", enabled = peer.reachable && peer.hasSession) {
+                    Icon(Icons.Rounded.Cast, null, Modifier.size(24.dp))
+                }
+            }
+            item { ListRow("Continue on phone", { model.continueHere(peer.id) }, spec, "Pauses ${peer.name}") { Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(24.dp)) } }
             // Rufin Connect tells what a device plays, not its volume, order or queue.
             item { Note("${peer.name} doesn't report its volume. It starts low when you change it here.") }
-            item { ListRow("Continue on phone", { model.continueHere(peer.id) }, spec, "Pauses ${peer.name}") { Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(24.dp)) } }
             return@ListScreen
         }
         item {

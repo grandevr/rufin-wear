@@ -200,6 +200,10 @@ class LiveRelayTest {
             untilThere("moved by $ms") { it.status == Status.Playing && it.positionMs - from in ms - 1_500..ms + 3_000 }
             assertTrue("the watch doesn't see the short pause", state().peer().playing)
         }
+        repeat(8) { delay(500); assertTrue("the watch still sees it play", state().peer().playing) }
+        val twice = there().positionMs
+        repeat(2) { done(Request.Do(Command.SeekBy(20_000), peer.id)) }
+        untilThere("moved twice in a row") { it.status == Status.Playing && it.positionMs - twice in 37_000..45_000 }
         done(Request.Do(Command.SeekBy(-600_000), peer.id)); untilThere("the start") { it.status == Status.Playing && it.positionMs < 3_000 }
         done(Request.Do(Command.PlayPause, peer.id)); untilThere("paused again") { it.status == Status.Paused }
         until("the watch sees that it paused again") { !it.peer().playing }
@@ -228,6 +232,41 @@ class LiveRelayTest {
             done(Request.Do(Command.PlayPause)); untilPlaying("playing there") { it.status == Status.Playing }
         } finally { done(Request.SetOutput(here)) }
         untilPlaying("it is back") { it.castingTo == null }
+    }
+
+    @Test fun `the phone takes over what another device plays, which keeps the sound`() = live {
+        assumeTrue("This Rufin offers no outputs", state().outputs)
+        val here = (ask(Request.Outputs) as Reply.Outputs).outputs.first { it.kind == "local" }
+        done(Request.SetOutput(here))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val other = Relay(connect("RUFIN_LIVE_PEER"), Headless, scope)
+        suspend fun there() = (other.handle(Request.Watch()) as Reply.Current).state.playback
+        val album = (other.handle(Request.Browse(Node.Albums)) as Reply.Page).rows.first { it.title == "Rooms Without Doors" }
+        other.handle(Request.Do(Command.AutoDj(false)))
+        assertEquals(Reply.Done, other.handle(Request.Play(album.play!!)))
+        withTimeout(10.seconds) { while (there().let { it.title != "Hallway" || it.status != Status.Playing || it.positionMs < 300 }) delay(50) }
+        other.handle(Request.Do(Command.SeekBy(40_000)))
+        withTimeout(10.seconds) { while (there().positionMs < 38_000) delay(50) }
+        for (playing in listOf(true, false)) {
+            if (!playing) other.handle(Request.Do(Command.PlayPause))
+            val peer = until("the watch sees it") { it.peers.any { p -> p.reachable && p.playing == playing && p.title == "Hallway" } }.peers.single()
+            try {
+                done(Request.TakeOver(peer.id))
+                val taken = untilPlaying("the phone has it") { it.castingTo == "Desktop" && it.title == "Hallway" && it.queueTotal == 3 && (it.status == Status.Playing) == playing }
+                assertTrue("at its place: ${taken.positionMs}", taken.positionMs in 38_000..60_000)
+                assertEquals(playing, there().status == Status.Playing)
+                val from = state().playback.positionMs
+                done(Request.Do(Command.SeekBy(20_000)))
+                untilPlaying("it seeks") { it.positionMs - from in 18_000..24_000 }
+                withTimeout(10.seconds) { while (there().positionMs - from !in 16_000..26_000) delay(100) }
+                if (playing) done(Request.Do(Command.SeekBy(-20_000)))
+            } finally { done(Request.SetOutput(here)) }
+            untilPlaying("the phone is itself again") { it.castingTo == null }
+            if (state().playback.status == Status.Playing) done(Request.Do(Command.PlayPause))
+            withTimeout(10.seconds) { while (there().status == Status.Playing) delay(100) }
+            if (playing) { other.handle(Request.Do(Command.PlayPause)); withTimeout(10.seconds) { while (there().status != Status.Playing) delay(100) } }
+        }
+        other.close(); scope.cancel()
     }
 
     @Test fun `quick connect signs in once its code is approved, and a removed session is told`() = live {

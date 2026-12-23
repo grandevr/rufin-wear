@@ -17,32 +17,56 @@ internal class PeerSeek(private val client: RufinClient, private val tracker: St
     private val control: suspend (peer: String, command: String, millis: Long?) -> Unit) {
     private val one = Mutex()
 
+    /** Where the last skip went, which is enough to go on from for a moment. */
+    private class Place(val peer: String, val title: String?, val ms: Long) { val at = System.nanoTime() }
+    private var last: Place? = null
+
+    fun forget() { last = null }
+
     suspend fun by(peer: String, ms: Long) = one.withLock {
         val before = client.get("/api/connect")
         val session = before.list("sessions").firstOrNull { it.text("device") == peer } ?: throw IllegalStateException("Nothing is playing there")
-        // Rufin makes no such offer while it plays itself.
-        if (tracker.playing) throw IllegalStateException("Pause your phone first to skip there")
-        val playing = session.flag("playing")
-        if (playing) tracker.hold(peer)
+        val title = session.text("title")
+        val duration = session.obj("track")?.obj("metadata")?.long("duration_millis") ?: 0
+        suspend fun go(from: Long) {
+            val target = (from + ms).coerceAtLeast(0)
+            if (duration > 0 && target >= duration) { last = null; control(peer, "next", null) }
+            else { control(peer, "seek", target); last = Place(peer, title, target) }
+        }
+        if (!tracker.plays(peer, before)) return@withLock go(before.offer(peer)?.position() ?: run {
+            quiet()
+            control(peer, "play", null)
+            stop(peer, null)
+        })
+        last?.let {
+            val since = (System.nanoTime() - it.at) / 1_000_000
+            if (it.peer == peer && it.title == title && since < RECENT) return@withLock go(it.ms + since)
+        }
+        quiet()
+        tracker.hold(peer, true)
         try {
-            val known = before.offer(peer)
-            val at = if (!playing && known != null) known.position() else {
-                if (!playing) control(peer, "play", null)
-                control(peer, "pause", null)
-                withTimeoutOrNull(PATIENCE) {
-                    var offer = client.get("/api/connect").offer(peer)
-                    while (offer == null || offer.text("key") == known?.text("key")) { delay(LOOK); offer = client.get("/api/connect").offer(peer) }
-                    offer.position()
-                }
-            } ?: throw IllegalStateException("Rufin didn't tell its position")
-            val target = (at + ms).coerceAtLeast(0)
-            val duration = session.obj("track")?.obj("metadata")?.long("duration_millis") ?: 0
-            if (duration > 0 && target >= duration) control(peer, "next", null) else control(peer, "seek", target)
+            go(stop(peer, before.offer(peer)?.text("key")))
         } finally {
-            if (playing) withContext(NonCancellable) {
-                try { control(peer, "play", null) } finally { tracker.release(peer) }
+            withContext(NonCancellable) {
+                try { control(peer, "play", null); tracker.tell(peer, true, client.get("/api/connect")) } finally { tracker.hold(peer, false) }
             }
         }
+    }
+
+    /** Rufin makes no offer while it plays itself. */
+    private fun quiet() { if (tracker.playing) throw IllegalStateException("Pause your phone first to skip there") }
+
+    /** Pauses [peer] and tells where; [known] is the offer from before. */
+    private suspend fun stop(peer: String, known: String?): Long {
+        control(peer, "pause", null)
+        return withTimeoutOrNull(PATIENCE) {
+            while (true) {
+                val offer = client.get("/api/connect").offer(peer)
+                if (offer != null && offer.text("key") != known) return@withTimeoutOrNull offer.position()
+                delay(LOOK)
+            }
+            @Suppress("UNREACHABLE_CODE") null
+        } ?: throw IllegalStateException("Rufin didn't tell its position")
     }
 
     private fun JsonObject.offer(peer: String) = obj("continuation")?.takeIf { it.text("device") == peer }
@@ -50,6 +74,7 @@ internal class PeerSeek(private val client: RufinClient, private val tracker: St
     private companion object {
         const val PATIENCE = 3_000L
         const val LOOK = 40L
+        const val RECENT = 4_000L
     }
 }
 

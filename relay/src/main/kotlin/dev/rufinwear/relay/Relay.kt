@@ -12,7 +12,9 @@ import dev.rufinwear.protocol.Request
 import dev.rufinwear.protocol.Row
 import dev.rufinwear.protocol.Wire
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonArray
@@ -60,6 +62,7 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
             is Request.ContinueHere -> done {
                 client.post("/api/queue/history/restore", buildJsonObject { put("kind", "device"); put("peer", request.peer) })
             }
+            is Request.TakeOver -> done { takeOver(request.peer) }
             Request.Outputs -> Reply.Outputs(outputs(client.get("/api/outputs", "discover" to true)))
             is Request.SetOutput -> done { client.post("/api/outputs", choice(request.output)); tracker.outputChanged() }
         }
@@ -104,9 +107,15 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
     /** Rufin Connect carries these to the other device; it takes no favorite or sleep timer. */
     private suspend fun onPeer(peer: String, command: Command) {
         if (command is Command.SeekBy) return seek.by(peer, command.ms)
+        seek.forget()
+        if (command == Command.PlayPause) {
+            // Not a toggle: that would do the opposite of what the watch shows when Rufin is behind.
+            val play = !tracker.plays(peer, client.get("/api/connect"))
+            control(peer, buildJsonObject { put("command", if (play) "play" else "pause") })
+            return tracker.tell(peer, play, client.get("/api/connect"))
+        }
         control(peer, buildJsonObject {
             when (command) {
-                Command.PlayPause -> put("command", "play_pause")
                 Command.Next -> put("command", "next")
                 Command.Previous -> put("command", "previous")
                 is Command.Volume -> { put("command", "volume"); put("value", command.value.coerceIn(0f, 1f)) }
@@ -121,6 +130,24 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
         client.post("/api/connect", buildJsonObject {
             put("action", "control"); put("peer", peer); put("command", command)
         })
+    }
+
+    private suspend fun takeOver(peer: String) {
+        val output = outputs(client.get("/api/outputs", "discover" to true)).firstOrNull { it.id == peer }
+            ?: throw IllegalStateException("That device can't play for your phone. Update Rufin on it.")
+        val playing = tracker.plays(peer, client.get("/api/connect"))
+        client.post("/api/queue/history/restore", buildJsonObject { put("kind", "device"); put("peer", peer) })
+        try {
+            // It starts here at once, and is not to be heard here.
+            playback("pause")
+            client.post("/api/outputs", choice(output))
+        } catch (failure: Throwable) {
+            // That device still has its queue.
+            if (playing) withContext(NonCancellable) { control(peer, buildJsonObject { put("command", "play") }) }
+            throw failure
+        }
+        if (playing) playback("play")
+        tracker.outputChanged()
     }
 
     private suspend fun browse(request: Request.Browse): Reply {

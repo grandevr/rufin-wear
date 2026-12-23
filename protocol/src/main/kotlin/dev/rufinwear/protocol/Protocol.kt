@@ -43,6 +43,9 @@ sealed interface Request {
     @Serializable data object Queue : Request
     @Serializable data class Art(val key: String, val size: Int) : Request
 
+    /** Puts the phone in charge of what [peer] plays: the queue comes to the phone, and the sound stays there. */
+    @Serializable data class TakeOver(val peer: String) : Request
+
     /** Brings the queue of [peer] to the phone, which pauses that device. */
     @Serializable data class ContinueHere(val peer: String) : Request
 

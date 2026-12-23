@@ -32,20 +32,43 @@ internal class StateTracker(private val client: RufinClient, private val host: H
 
     val playing get() = known.value.state?.playback?.status == Status.Playing
 
-    /** Devices that pause only to be read, which the watch need not see. */
+    /** Devices that pause for a moment, only to be read. */
     private val held = MutableStateFlow(emptySet<String>())
+    fun hold(peer: String, on: Boolean) { held.update { if (on) it + peer else it - peer } }
 
-    fun hold(peer: String) { held.update { it + peer } }
+    /** What a paired device was told to do last. */
+    private class Told(val playing: Boolean, val title: String?, val offer: String?, val at: Long)
 
-    fun release(peer: String) {
-        scope.launch {
-            // Until the news of its playing again came.
-            delay(SETTLE)
-            held.update { it - peer }
-            val connect = try { client.get("/api/connect") } catch (failure: Exception) { failure.rethrowCancellation(); return@launch }
-            if (known.value.state != null) update { it.with(connect, Unit) }
-        }
+    private val told = MutableStateFlow(emptyMap<String, Told>())
+
+    /**
+     * Notes that [peer] was told to play or to pause. Rufin records that with the next change of its queue, seconds or
+     * a minute later, and until then goes on telling the opposite.
+     */
+    fun tell(peer: String, playing: Boolean, connect: JsonObject) {
+        told.update { it + (peer to Told(playing, connect.title(peer), connect.obj("continuation")?.text("key"), now())) }
+        if (known.value.state != null) update { it.with(connect, Unit) }
     }
+
+    /** Whether [peer] plays, by what Rufin tells or by what the device was told since. */
+    fun plays(peer: String, connect: JsonObject): Boolean {
+        if (peer in held.value) return true
+        val reported = connect.session(peer)?.flag("playing") == true
+        val told = told.value[peer] ?: return reported
+        // Another song, or a new offer to continue there, is news of its own.
+        val offer = connect.obj("continuation")?.takeIf { it.text("device") == peer }?.text("key")
+        val fresh = told.playing && offer != null && offer != told.offer
+        // One that comes right after is still about the pause before.
+        val settling = now() - told.at < SETTLE
+        val news = reported == told.playing || connect.title(peer) != told.title || (fresh && !settling)
+        if (news || fresh) this.told.update {
+            if (it[peer] !== told) it else if (news) it - peer else it + (peer to Told(true, told.title, offer, told.at))
+        }
+        return if (news) reported else told.playing
+    }
+
+    private fun JsonObject.session(peer: String) = list("sessions").firstOrNull { it.text("device") == peer }
+    private fun JsonObject.title(peer: String) = session(peer)?.text("title")
 
     @Synchronized
     fun keep() {
@@ -129,7 +152,7 @@ internal class StateTracker(private val client: RufinClient, private val host: H
     private fun State.with(json: JsonObject, @Suppress("UNUSED_PARAMETER") connect: Unit): State = copy(
         phoneName = json.obj("settings")?.text("name").orEmpty(),
         connectOn = json.obj("settings")?.flag("enabled") == true,
-        peers = peers(json).map { if (it.id in held.value) it.copy(playing = true) else it },
+        peers = peers(json).map { it.copy(playing = plays(it.id, json)) },
     )
 
     /** Takes a change in; the revision moves only when the watch would show something else. */
