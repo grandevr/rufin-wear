@@ -106,7 +106,7 @@ class LiveAppTest(private val size: Int) {
     private fun show(link: PhoneLink, ambient: Boolean = false): RemoteModel {
         RuntimeEnvironment.setQualifiers("w${size}dp-h${size}dp-small-notlong-round-watch-xhdpi")
         val model = RemoteModel(link, Settings(RuntimeEnvironment.getApplication()))
-        scope.launch { model.follow { ambient } }
+        scope.launch { model.follow(MutableStateFlow(ambient)) }
         ui.setContent { RemoteApp(model, ambient) }
         return model
     }

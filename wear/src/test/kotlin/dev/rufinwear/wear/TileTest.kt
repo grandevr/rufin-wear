@@ -15,6 +15,7 @@ import dev.rufinwear.protocol.Playback
 import dev.rufinwear.protocol.Status
 import java.io.File
 import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,6 +46,16 @@ class TileTest {
         val image = Bitmap.createBitmap(420, 420, Bitmap.Config.ARGB_8888).also { it.eraseColor(android.graphics.Color.BLACK); parent.draw(Canvas(it)) }
         File("build/screens").apply { mkdirs() }.resolve("$name-228.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return view
+    }
+
+    @Test fun `a press counts once, and quick presses all count`() {
+        assertEquals("next", service.pressed("next#1"))
+        assertEquals("next", service.pressed("next#1"))
+        // As a minute later, when the system refreshes the tile and still tells the last press.
+        service.getSharedPreferences("tile", 0).edit().putLong("at", System.currentTimeMillis() - 60_000).commit()
+        assertEquals("", service.pressed("next#1"))
+        assertEquals("next", service.pressed("next#2"))
+        assertEquals("", service.pressed(""))
     }
 
     @Test fun `it shows what plays, and says when the phone is away`() {

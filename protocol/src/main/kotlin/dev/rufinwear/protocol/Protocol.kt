@@ -40,7 +40,8 @@ sealed interface Request {
 
     @Serializable data class Browse(val node: Node, val offset: Int = 0, val limit: Int = 30, val query: String = "") : Request
     @Serializable data class Play(val what: Playable, val mode: Mode = Mode.Replace, val shuffle: Boolean = false) : Request
-    @Serializable data object Queue : Request
+    /** The [limit] tracks around the one that plays. */
+    @Serializable data class Queue(val limit: Int = 100) : Request
     @Serializable data class Art(val key: String, val size: Int) : Request
 
     /** Puts the phone in charge of what [peer] plays: the queue comes to the phone, and the sound stays there. */
@@ -81,7 +82,7 @@ sealed interface Command {
 sealed interface Node {
     @Serializable data object Home : Node
     @Serializable data class Playlists(val folder: Long? = null) : Node
-    @Serializable data object SmartPlaylists : Node
+    @Serializable data class SmartPlaylists(val folder: Long? = null) : Node
     @Serializable data object Albums : Node
     @Serializable data object Artists : Node
     @Serializable data object Songs : Node
@@ -145,6 +146,8 @@ data class Playback(
     val sleeping: Boolean = false,
     val queuePosition: Int? = null,
     val queueTotal: Int = 0,
+    /** Another one whenever the queue holds other tracks or another order. */
+    val queueRevision: Long = 0,
     /** The receiver the phone casts to, by name. */
     val castingTo: String? = null,
 )

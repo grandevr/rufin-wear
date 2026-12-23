@@ -44,6 +44,7 @@ internal fun playback(json: JsonObject): Playback {
         sleeping = json.value("sleep_timer") != null,
         queuePosition = current?.long("position")?.toInt(),
         queueTotal = json.long("queue_total")?.toInt() ?: 0,
+        queueRevision = json.long("queue_revision") ?: 0,
     )
 }
 
@@ -106,7 +107,7 @@ internal fun row(json: JsonObject, index: Int, page: Node?, query: String = "", 
         "genre" -> opens(Node.Genre(id), count, "g:$id")
         "playlist" -> opens(Node.Playlist(id), count, "l:$id")
         "smart-playlist" -> opens(Node.SmartPlaylist(id), "", "m:$id")
-        "playlist-folder" -> opens(Node.Playlists(id), "Folder", null).copy(play = null)
+        "playlist-folder" -> opens(if (json.flag("smart")) Node.SmartPlaylists(id) else Node.Playlists(id), "Folder", null).copy(play = null)
         else -> null
     }
 }

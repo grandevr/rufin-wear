@@ -59,6 +59,9 @@ class WearLink(private val context: Context) : PhoneLink {
     } catch (_: ApiException) {
         phone = null
         throw TroubleException(Trouble.NoPhone)
+    } catch (_: IllegalArgumentException) {
+        // An answer this version can't read.
+        throw TroubleException(Trouble.Rufin(Problem.Failed, "Update Rufin Wear on the phone and on the watch"))
     }
 
     override suspend fun openOnPhone() {

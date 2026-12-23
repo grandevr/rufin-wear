@@ -56,6 +56,9 @@ class AndroidHost(private val context: Context) : Host {
     private val bound = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit
         override fun onServiceDisconnected(name: ComponentName?) = Unit
+
+        // Rufin was updated or force stopped: this binding never comes back, the next one does.
+        override fun onBindingDied(name: ComponentName?) = release()
     }
     private var binding = false
 
@@ -91,12 +94,15 @@ class AndroidHost(private val context: Context) : Host {
         private val steps = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         private fun read() = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / steps
         private val now = MutableStateFlow(read())
-        override val level: StateFlow<Float> = now
+        override val level: StateFlow<Float> get() = now.also { it.value = read() }
 
         init {
             ContextCompat.registerReceiver(context, object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) { now.value = read() }
-            }, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_EXPORTED)
+            }, IntentFilter("android.media.VOLUME_CHANGED_ACTION").apply {
+                // Headphones have a volume of their own.
+                addAction("android.media.STREAM_DEVICES_CHANGED_ACTION")
+            }, ContextCompat.RECEIVER_EXPORTED)
         }
 
         override fun set(level: Float) {

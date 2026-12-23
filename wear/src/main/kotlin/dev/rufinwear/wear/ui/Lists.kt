@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnState
@@ -95,7 +96,7 @@ private val shelves: List<Triple<Node, String, ImageVector>> = listOf(
     Triple(Node.Artists, "Artists", Icons.Rounded.Person),
     Triple(Node.Songs, "Songs", Icons.Rounded.MusicNote),
     Triple(Node.Genres, "Genres", Icons.Rounded.Category),
-    Triple(Node.SmartPlaylists, "Smart playlists", Icons.Rounded.AutoAwesome),
+    Triple(Node.SmartPlaylists(), "Smart playlists", Icons.Rounded.AutoAwesome),
     Triple(Node.Radio, "Radio", Icons.Rounded.Radio),
 )
 
@@ -128,20 +129,31 @@ fun rememberTextInput(label: String, done: (String) -> Unit): () -> Unit {
 }
 
 /** The rows of a page, read as they scroll into view. */
-private class Pages(private val model: RemoteModel, private val node: Node, private val query: String) {
+class Pages(private val model: RemoteModel, private val node: Node, private val query: String) {
+    val list = TransformingLazyColumnState()
     val rows = mutableStateListOf<Row>()
     var more by mutableStateOf(true); private set
     var trouble by mutableStateOf<Trouble?>(null); private set
 
+    /** How many rows were asked for, which can be more than the watch has a way to show. */
+    private var asked = 0
+
     suspend fun load() {
+        val before = rows.size
+        // A page that brings no row to show would leave nothing to scroll to, and so never be followed by the next.
+        do read() while (more && trouble == null && rows.size == before)
+    }
+
+    private suspend fun read() {
         if (!more) return
         trouble = null
         try {
-            val page = model.ask(Request.Browse(node, rows.size, PAGE, query)) as Reply.Page
+            val page = model.ask(Request.Browse(node, asked, PAGE, query)) as Reply.Page
             // A library that changed between two pages can repeat a row, and a list takes each key once.
             val known = rows.mapTo(HashSet()) { it.key }
             rows += page.rows.filter { known.add(it.key) }
-            more = page.more && page.rows.isNotEmpty()
+            asked += PAGE
+            more = page.more
         } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             trouble = failure.trouble()
@@ -149,17 +161,24 @@ private class Pages(private val model: RemoteModel, private val node: Node, priv
     }
 }
 
+/** Keeps what a list screen showed while another one is open over it, so the way back leads to the same place. */
+class Shelf : ViewModel() {
+    private var shown: Pair<Pair<Node, String>, Pages>? = null
+    fun pages(model: RemoteModel, node: Node, query: String): Pages =
+        shown?.takeIf { it.first == node to query }?.second ?: Pages(model, node, query).also { shown = (node to query) to it }
+}
+
 @Composable
-fun BrowseScreen(model: RemoteModel, node: Node, title: String, startQuery: String, open: (Node, String) -> Unit, played: () -> Unit) {
+fun BrowseScreen(model: RemoteModel, shelf: Shelf, node: Node, title: String, startQuery: String, open: (Node, String) -> Unit, played: () -> Unit) {
     var query by rememberSaveable { mutableStateOf(startQuery) }
     var retries by remember { mutableIntStateOf(0) }
-    val pages = remember(node, query) { Pages(model, node, query) }
-    val list = rememberTransformingLazyColumnState()
+    val pages = remember(node, query) { shelf.pages(model, node, query) }
+    val list = pages.list
     var chosen by remember { mutableStateOf<Row?>(null) }
     val filter = rememberTextInput(if (node == Node.Search) "Search" else "Filter $title") { query = it }
 
     LaunchedEffect(pages, retries) {
-        pages.load()
+        if (pages.rows.isEmpty() || pages.trouble != null) pages.load()
         // The next page is on its way before the end shows.
         snapshotFlow { list.layoutInfo.let { (it.visibleItems.lastOrNull()?.index ?: 0) >= it.totalItemsCount - AHEAD } to pages.rows.size }
             .collect { (near, _) -> if (near && pages.more && pages.trouble == null) pages.load() }
@@ -233,7 +252,7 @@ private fun PlayOptions(row: Row, dismiss: () -> Unit, play: (Playable, Mode, Bo
 }
 
 @Composable
-fun QueueScreen(model: RemoteModel, revision: Pair<String?, Int>, close: () -> Unit) {
+fun QueueScreen(model: RemoteModel, revision: Any, close: () -> Unit) {
     var queue by remember { mutableStateOf<Reply.QueueRows?>(null) }
     var trouble by remember { mutableStateOf<Trouble?>(null) }
     var retries by remember { mutableIntStateOf(0) }
@@ -241,7 +260,7 @@ fun QueueScreen(model: RemoteModel, revision: Pair<String?, Int>, close: () -> U
     var placed by remember { mutableStateOf(false) }
     // The queue is read again when another track plays or its length changes.
     LaunchedEffect(revision, retries) {
-        try { queue = model.ask(Request.Queue) as Reply.QueueRows; trouble = null } catch (failure: Exception) {
+        try { queue = model.ask(Request.Queue()) as Reply.QueueRows; trouble = null } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             trouble = failure.trouble()
         }
@@ -271,7 +290,7 @@ private val Row.icon: ImageVector get() = when (open) {
     is Node.Genre -> Icons.Rounded.Category
     is Node.Playlist -> Icons.AutoMirrored.Rounded.PlaylistPlay
     is Node.SmartPlaylist -> Icons.Rounded.AutoAwesome
-    is Node.Playlists -> Icons.Rounded.Folder
+    is Node.Playlists, is Node.SmartPlaylists -> Icons.Rounded.Folder
     else -> when (play) {
         is Playable.Mix -> Icons.Rounded.Shuffle
         is Playable.Station -> Icons.Rounded.Radio

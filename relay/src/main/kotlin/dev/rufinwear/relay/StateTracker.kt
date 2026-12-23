@@ -77,7 +77,17 @@ internal class StateTracker(private val client: RufinClient, private val host: H
     }
 
     @Synchronized
-    fun stop() { job?.cancel(); job = null; host.release() }
+    fun stop() { job?.cancel(); end() }
+
+    /** Whether no watch asks any more. A request that comes at that very moment starts the next [follow]. */
+    @Synchronized
+    private fun ended(): Boolean = (now() - lastAsked >= IDLE).also { if (it) end() }
+
+    private fun end() {
+        job = null
+        known.value = Known(null, 0, null)
+        host.release()
+    }
 
     fun outputChanged() { outputChecks.trySend(Unit) }
 
@@ -99,21 +109,16 @@ internal class StateTracker(private val client: RufinClient, private val host: H
 
     private suspend fun follow() {
         var attempts = 0
-        try {
-            while (now() - lastAsked < IDLE) {
-                try {
-                    read { attempts = 0 }
-                } catch (failure: Throwable) {
-                    failure.rethrowCancellation()
-                    if (failure is Unreachable) host.wake()
-                    // Rufin takes a few seconds to start, and its streams end whenever its Controller restarts.
-                    if (failure !is Unreachable || attempts++ >= START_ATTEMPTS) known.value = Known(null, 0, failed(failure, host))
-                }
-                delay(RETRY)
+        while (!ended()) {
+            try {
+                read { attempts = 0 }
+            } catch (failure: Throwable) {
+                failure.rethrowCancellation()
+                if (failure is Unreachable) host.wake()
+                // Rufin takes a few seconds to start, and its streams end whenever its Controller restarts.
+                if (failure !is Unreachable || attempts++ >= START_ATTEMPTS) known.value = Known(null, 0, failed(failure, host))
             }
-        } finally {
-            known.value = Known(null, 0, null)
-            host.release()
+            delay(RETRY)
         }
     }
 
@@ -124,10 +129,10 @@ internal class StateTracker(private val client: RufinClient, private val host: H
         // 404 on a Rufin without output choice.
         val offersOutputs = try { client.get("/api/outputs"); true } catch (_: Refused) { false }
         val casting = castingTo(offersOutputs)
-        update { it.with(playback).with(connect, Unit).copy(outputs = offersOutputs).let { s -> s.copy(playback = s.playback.copy(castingTo = casting)) } }
+        update(true) { it.with(playback).with(connect, Unit).copy(outputs = offersOutputs).let { s -> s.copy(playback = s.playback.copy(castingTo = casting)) } }
         started()
         val children = listOf(
-            launch { client.events("/api/playback/events", "playback").collect { json -> update { it.with(json) }; outputChecks.trySend(Unit) } },
+            launch { client.events("/api/playback/events", "playback").collect { json -> update(true) { it.with(json) }; outputChecks.trySend(Unit) } },
             launch { client.events("/api/connect/events", "connect").collect { json -> update { it.with(json, Unit) } } },
             launch {
                 for (check in outputChecks) {
@@ -155,15 +160,15 @@ internal class StateTracker(private val client: RufinClient, private val host: H
         peers = peers(json).map { it.copy(playing = plays(it.id, json)) },
     )
 
-    /** Takes a change in; the revision moves only when the watch would show something else. */
+    /** Takes a change in, whose position is of now when [played]; the revision moves only when the watch would show something else. */
     @Synchronized
-    private fun update(change: (State) -> State) {
+    private fun update(played: Boolean = false, change: (State) -> State) {
         val before = known.value
         val old = before.state ?: State(revision = FIRST_REVISION.also { lastRevision = maxOf(lastRevision, it) })
         val at = now()
         val changed = change(old)
         // A change that brought no new playback keeps the position it had.
-        val fresh = if (changed.playback.positionMs == old.playback.positionMs && before.state != null) changed.copy(playback = changed.playback.at(before.at)) else changed
+        val fresh = if (!played && before.state != null) changed.copy(playback = changed.playback.at(before.at)) else changed
         val phone = host.volume?.takeIf { fresh.playback.castingTo == null }
         val next = if (phone == null) fresh else fresh.copy(playback = fresh.playback.copy(volume = phone.level.value))
         val expected = old.playback.at(before.at).positionMs

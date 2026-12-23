@@ -23,6 +23,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavHostController
 import androidx.wear.compose.foundation.pager.HorizontalPager
 import androidx.wear.compose.foundation.pager.PagerState
@@ -51,7 +54,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
     val remote by model.now.collectAsState()
     // It backs the whole screen, blurred by its own size.
     // These are read inside the screens: the navigation keeps a screen as it was made, with the values of that moment.
-    val upcoming = if (ambient || remote.peer != null) null else remote.playback.run { Triple(queuePosition, queueTotal, shuffle) }
+    val upcoming = if (ambient || remote.peer != null) null else remote.playback.run { Triple(queuePosition, queueRevision, shuffle) }
     val cover = rememberBackdrop(model, remote.playback.art, 120.dp, upcoming)
     val seed = remember { derivedStateOf { cover.value?.seed() } }
     val dimmed = rememberUpdatedState(ambient)
@@ -62,7 +65,13 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
         navigation.popBackStack(HOME, false)
         scope.launch { pager.scrollToPage(0) }
     }
-    fun browse(node: Node, title: String, query: String = "") = navigation.navigate(route(node, title, query))
+    /** A second tap while the screen is on its way must not open it twice. */
+    fun go(route: String) {
+        val here = navigation.currentBackStackEntry
+        val shown = here?.destination?.route?.let { if ('{' in it) here.arguments?.run { "$BROWSE/${getString("page")}/${getString("title")}/${getString("query")}" } else it }
+        if (shown != route) navigation.navigate(route)
+    }
+    fun browse(node: Node, title: String, query: String = "") = go(route(node, title, query))
 
     // The colors go inside each screen: a change of theme around the pager makes it drop the swipe under the finger.
     MaterialTheme {
@@ -70,27 +79,27 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
             SwipeDismissableNavHost(navigation, HOME) {
                 composable(HOME) {
                     Home(model, remote, cover.value, seed.value, dimmed.value, pager, PlayerActions(
-                        queue = { navigation.navigate(QUEUE) },
-                        devices = { navigation.navigate(DEVICES) },
-                        more = { navigation.navigate(MORE) },
+                        queue = { go(QUEUE) },
+                        devices = { go(DEVICES) },
+                        more = { go(MORE) },
                         // Rufin Connect doesn't tell another device's queue.
-                        up = { navigation.navigate(if (model.settings.swipeUp == SwipeUp.Queue && remote.peer == null) QUEUE else MORE) },
+                        up = { go(if (model.settings.swipeUp == SwipeUp.Queue && remote.peer == null) QUEUE else MORE) },
                         library = { scope.launch { pager.animateScrollToPage(1) } },
                     ), ::browse)
                 }
                 composable(QUEUE) {
                     val playing = remote.state?.playback
-                    RemoteTheme(seed.value) { QueueScreen(model, "${playing?.uri} ${playing?.queuePosition}" to (playing?.queueTotal ?: 0), ::toPlayer) }
+                    RemoteTheme(seed.value) { QueueScreen(model, listOf(playing?.uri, playing?.queuePosition, playing?.queueTotal, playing?.queueRevision), ::toPlayer) }
                 }
                 composable(DEVICES) { RemoteTheme(seed.value) { DevicesScreen(model, remote, ::toPlayer) } }
                 composable(MORE) {
-                    RemoteTheme(seed.value) { MoreScreen(model, remote, { navigation.navigate(QUEUE) }, { navigation.navigate(SETTINGS) }, ::toPlayer) }
+                    RemoteTheme(seed.value) { MoreScreen(model, remote, { go(QUEUE) }, { go(SETTINGS) }, ::toPlayer) }
                 }
                 composable(SETTINGS) { RemoteTheme(seed.value) { SettingsScreen(model.settings) } }
                 composable("$BROWSE/{page}/{title}/{query}") { entry ->
                     val arguments = entry.arguments!!
                     RemoteTheme(seed.value) {
-                        BrowseScreen(model, page(arguments.getString("page")!!), text(arguments.getString("title")!!), text(arguments.getString("query")!!),
+                        BrowseScreen(model, remember(entry) { ViewModelProvider.create(entry, viewModelFactory { initializer { Shelf() } })[Shelf::class] }, page(arguments.getString("page")!!), text(arguments.getString("title")!!), text(arguments.getString("query")!!),
                             { node, title -> browse(node, title) }, ::toPlayer)
                     }
                 }

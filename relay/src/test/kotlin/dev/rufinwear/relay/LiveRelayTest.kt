@@ -118,7 +118,7 @@ class LiveRelayTest {
     }
 
     @Test fun `every page of the library lists, opens and plays`() = live {
-        for (node in listOf(Node.Playlists(), Node.SmartPlaylists, Node.Albums, Node.Artists, Node.Songs, Node.Genres, Node.Home, Node.Radio)) {
+        for (node in listOf(Node.Playlists(), Node.SmartPlaylists(), Node.Albums, Node.Artists, Node.Songs, Node.Genres, Node.Home, Node.Radio)) {
             val rows = rows(node)
             assertTrue("$node is empty", rows.isNotEmpty())
             assertEquals("$node repeats a key", rows.size, rows.map(Row::key).toSet().size)
@@ -154,7 +154,7 @@ class LiveRelayTest {
         val found = rows(Node.Search, "tide")
         val song = found.first { it.title == "Slow Tide" }
         done(Request.Play(Playable.Track(song.uri!!), Mode.Next)); untilPlaying("queued") { it.queueTotal == 4 && it.title == "Hallway" }
-        val queue = ask(Request.Queue) as Reply.QueueRows
+        val queue = ask(Request.Queue()) as Reply.QueueRows
         assertEquals("Slow Tide", queue.rows[queue.current!! + 1 - queue.first].title)
         done(Request.Do(Command.Jump(3))); untilPlaying("jumped") { it.queuePosition == 3 }
         assertTrue(rows(Node.Search, "zimn").any { it.open is Node.Album })

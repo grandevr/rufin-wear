@@ -175,7 +175,7 @@ private fun PlayButton(model: RemoteModel, remote: Remote, size: Dp, ambient: Bo
     val icon = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow
     val button = size - 22.dp
     val haptics = LocalHapticFeedback.current
-    Box(Modifier.size(size).ringSeek(playback.canSeek && playback.durationMs > 0 && !ambient, button / size, seeking) {
+    Box(Modifier.size(size).ringSeek((playback.uri ?: playback.title).takeIf { playback.canSeek && playback.durationMs > 0 && !ambient }, button / size, seeking) {
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
         model.seekTo((it * playback.durationMs).toLong())
     }, Alignment.Center) {

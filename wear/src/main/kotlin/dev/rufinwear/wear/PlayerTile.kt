@@ -1,5 +1,6 @@
 package dev.rufinwear.wear
 
+import androidx.core.content.edit
 import androidx.concurrent.futures.CallbackToFutureAdapter
 import androidx.wear.protolayout.ActionBuilders.AndroidActivity
 import androidx.wear.protolayout.ActionBuilders.LaunchAction
@@ -48,11 +49,29 @@ class PlayerTile : TileService() {
     override fun onTileRequest(request: RequestBuilders.TileRequest): ListenableFuture<Tile> = CallbackToFutureAdapter.getFuture { answer ->
         scope.launch {
             // The system waits ten seconds for a tile at most.
-            val playback = withTimeoutOrNull(8_000) { runCatching { read(request.currentState.lastClickableId) }.getOrNull() }
+            var trouble: Trouble = Trouble.NoAnswer
+            val playback = try {
+                withTimeoutOrNull(8_000) { read(pressed(request.currentState.lastClickableId)) }
+            } catch (failure: TroubleException) {
+                trouble = failure.trouble
+                null
+            }
             answer.set(Tile.Builder().setResourcesVersion(RESOURCES).setFreshnessIntervalMillis(FRESH)
-                .setTileTimeline(Timeline.fromLayoutElement(layout(request.deviceConfiguration, playback))).build())
+                .setTileTimeline(Timeline.fromLayoutElement(layout(request.deviceConfiguration, playback, trouble))).build())
         }
         "tile"
+    }
+
+    /**
+     * The button of a press, once: the system may tell the last press again when it only wants the tile afresh.
+     * Each tile's buttons are therefore named apart, and quick presses on one tile all count.
+     */
+    internal fun pressed(id: String): String {
+        val now = System.currentTimeMillis()
+        val seen = getSharedPreferences("tile", MODE_PRIVATE)
+        if (id.isEmpty() || (seen.getString("pressed", null) == id && now - seen.getLong("at", 0) !in 0..QUICK)) return ""
+        seen.edit { putString("pressed", id); putLong("at", now) }
+        return id.substringBefore('#')
     }
 
     private suspend fun read(clicked: String): Playback {
@@ -63,12 +82,12 @@ class PlayerTile : TileService() {
         return (link.get(Request.Watch(before.revision, 1_500)) as Reply.Current).state.playback
     }
 
-    internal fun layout(device: DeviceParameters, playback: Playback?): LayoutElement = materialScope(this, device) {
+    internal fun layout(device: DeviceParameters, playback: Playback?, trouble: Trouble = Trouble.NoPhone): LayoutElement = materialScope(this, device) {
         val nothing = playback == null || playback.title.isEmpty()
         primaryLayout(
             titleSlot = { text((if (playback == null) "Rufin" else playback.title.ifEmpty { "Nothing playing" }).layoutString, typography = Typography.TITLE_SMALL) },
             mainSlot = {
-                if (nothing) text((if (playback == null) "Phone not reachable" else "Pick something to play").layoutString, maxLines = 2)
+                if (nothing) text((if (playback == null) trouble.line() else "Pick something to play").layoutString, maxLines = 2)
                 else buttonGroup {
                     buttonGroupItem { button(PREVIOUS, "Previous") }
                     buttonGroupItem { button(TOGGLE, if (playback.status == Status.Playing) "Pause" else "Play", if (playback.status == Status.Playing) PAUSE else TOGGLE) }
@@ -80,7 +99,7 @@ class PlayerTile : TileService() {
     }
 
     private fun androidx.wear.protolayout.material3.MaterialScope.button(id: String, label: String, image: String = id) = iconButton(
-        onClick = Clickable.Builder().setId(id).setOnClick(LoadAction.Builder().build()).build(),
+        onClick = Clickable.Builder().setId("$id#${System.currentTimeMillis()}").setOnClick(LoadAction.Builder().build()).build(),
         modifier = LayoutModifier.contentDescription(label), width = expand(), height = expand(),
         colors = filledTonalButtonColors(), iconContent = { icon(image) },
     )
@@ -103,6 +122,7 @@ class PlayerTile : TileService() {
     private companion object {
         const val RESOURCES = "1"
         const val FRESH = 60_000L
+        const val QUICK = 5_000L
         const val TOGGLE = "play"
         const val PAUSE = "pause"
         const val NEXT = "next"

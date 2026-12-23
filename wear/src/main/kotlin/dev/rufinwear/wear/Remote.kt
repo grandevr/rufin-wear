@@ -25,9 +25,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the watch knows: the phone's state, and which device its buttons act on. */
 data class Remote(
@@ -62,18 +64,29 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
     val notice = notices
 
     /** Follows the phone for as long as it runs, which is while the app shows. */
-    suspend fun follow(ambient: () -> Boolean) {
+    suspend fun follow(ambient: StateFlow<Boolean>) {
         while (true) {
             val since = remote.value.takeIf { it.trouble == null }?.state?.revision ?: 0
             read(Request.Watch(since, WAIT))
             if (remote.value.trouble != null) delay(RETRY)
-            else if (ambient()) delay(AMBIENT_PAUSE)
+            // A raised wrist wants to see what plays now.
+            else if (ambient.value) withTimeoutOrNull(AMBIENT_PAUSE) { ambient.first { !it } }
         }
     }
 
+    /** Counts what the person did, and when they last turned the volume. */
+    private var acts = 0
+    private var turnedAt = -VOLUME_SETTLES
+
     private suspend fun read(request: Request.Watch) = try {
-        val state = (link.get(request) as Reply.Current).state
+        val actsBefore = acts
+        val told = (link.get(request) as Reply.Current).state
         remote.update {
+            // Nothing new, and from before the last tap: what that tap showed stays.
+            if (acts != actsBefore && told.revision == it.state?.revision) return@update it.copy(trouble = null)
+            // While the volume turns, the phone is always a step behind.
+            val turned = it.state?.playback?.volume?.takeIf { clock() - turnedAt < VOLUME_SETTLES }
+            val state = if (turned == null || told.playback.volume == null) told else told.copy(playback = told.playback.copy(volume = turned))
             // A device that left the profile can't be the one controlled.
             it.copy(state = state, trouble = null, at = clock(), target = it.target?.takeIf { id -> state.peers.any { peer -> peer.id == id } })
         }
@@ -86,6 +99,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
 
     /** Shows [guess] at once, does [action], and then reads what came of it. */
     private fun act(guess: (Remote) -> Remote = { it }, done: String? = null, action: suspend () -> Unit) {
+        acts++
         remote.update { guess(it) }
         viewModelScope.launch {
             try {
@@ -96,9 +110,13 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
                 notices.trySend(failure.trouble().line())
             }
             // The state follows by itself; this only takes back a guess that turned out wrong.
-            confirm?.cancel()
-            confirm = viewModelScope.launch { delay(CONFIRM); read(Request.Watch()) }
+            confirmSoon()
         }
+    }
+
+    private fun confirmSoon() {
+        confirm?.cancel()
+        confirm = viewModelScope.launch { delay(CONFIRM); read(Request.Watch()) }
     }
 
     private fun guess(change: Playback.() -> Playback): (Remote) -> Remote = { remote ->
@@ -145,7 +163,20 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
         command(Command.Favorite(uri, !playing.favorite)) { copy(favorite = !favorite) }
     }
 
-    private var sendingVolume: Job? = null
+    /** The volume to send next, and to which device. A newer one takes the place of one still waiting, and none overtakes another. */
+    private val volumes = Channel<Pair<Float, String?>>(Channel.CONFLATED)
+
+    init {
+        viewModelScope.launch {
+            for ((level, target) in volumes) {
+                try { link.get(Request.Do(Command.Volume(level), target)) } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
+                    notices.trySend(failure.trouble().line())
+                }
+                confirmSoon()
+            }
+        }
+    }
 
     /** Moves the volume by [change] of its range; the last of many quick turns is what the phone gets. */
     fun turnVolume(change: Float) {
@@ -159,12 +190,9 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
         remote.update {
             if (target != null) it.copy(peerVolume = it.peerVolume + (target to level)) else guess { copy(volume = level) }(it)
         }
-        val before = sendingVolume
-        sendingVolume = viewModelScope.launch {
-            before?.cancel()
-            delay(VOLUME_PAUSE)
-            act { link.get(Request.Do(Command.Volume(level), target)) }
-        }
+        if (target == null) turnedAt = clock()
+        acts++
+        volumes.trySend(level to target)
     }
 
     fun control(peer: String?) = remote.update { it.copy(target = peer) }
@@ -217,7 +245,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
 
     /** Gets the covers of the song after this one, so they are here when it starts. */
     suspend fun prepareNext(vararg sizes: Int) {
-        val queue = try { link.get(Request.Queue) as Reply.QueueRows } catch (failure: Exception) {
+        val queue = try { link.get(Request.Queue(NEAR)) as Reply.QueueRows } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             return
         }
@@ -232,9 +260,11 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
         const val WAIT = 5_000L
         const val RETRY = 2_000L
         const val COVER_TRIES = 3
+        /** The tracks before, now and after. */
+        const val NEAR = 3
         const val AMBIENT_PAUSE = 20_000L
         const val CONFIRM = 1_500L
-        const val VOLUME_PAUSE = 90L
+        const val VOLUME_SETTLES = 1_200L
 
         /** Where the volume of a device that has not said its own starts: low, so nobody is startled. */
         const val PEER_START = 0.2f

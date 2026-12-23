@@ -18,15 +18,16 @@ import kotlin.math.atan2
 /**
  * Lets a finger seek on the ring that fills this square: by a drag along it, or by a tap on it, outside of [button],
  * the part of the width the button in the middle takes. A drag across the ring is left to the swipes of the screen.
+ * Another [song] ends a drag, which was meant for the one before; null is one that can't seek.
  * [move] tells where the finger is, from 0 to 1, and null when it lifts; [seek] tells where it lifted.
  */
 @Composable
-fun Modifier.ringSeek(enabled: Boolean, button: Float, move: (Float?) -> Unit, seek: (Float) -> Unit): Modifier {
+fun Modifier.ringSeek(song: Any?, button: Float, move: (Float?) -> Unit, seek: (Float) -> Unit): Modifier {
     val moved by rememberUpdatedState(move)
     val sought by rememberUpdatedState(seek)
     val view: View = LocalView.current
-    if (!enabled) return this
-    return pointerInput(button) {
+    if (song == null) return this
+    return pointerInput(song, button) {
         awaitEachGesture {
             // Before the button in the middle and the screen's swipes, which would otherwise take the finger first.
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -60,7 +61,7 @@ fun Modifier.ringSeek(enabled: Boolean, button: Float, move: (Float?) -> Unit, s
                     // By how far the finger went, so passing the top stops at the end instead of starting over.
                     val step = (finger.turn() - angle).let { if (it > 0.5f) it - 1 else if (it < -0.5f) it + 1 else it }
                     angle = finger.turn()
-                    at = (at!! + step).coerceIn(0f, 1f)
+                    at = (at + step).coerceIn(0f, 1f)
                     change.consume()
                     moved(at)
                 }

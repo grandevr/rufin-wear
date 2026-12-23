@@ -14,6 +14,8 @@ import dev.rufinwear.protocol.Wire
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
@@ -46,6 +48,7 @@ interface Host {
 /** Answers the watch's requests from Rufin's API. */
 class Relay(private val client: RufinClient, private val host: Host, scope: CoroutineScope) {
     private val tracker = StateTracker(client, host, scope)
+    private val peers = Mutex()
     private val seek = PeerSeek(client, tracker) { peer, command, millis ->
         control(peer, buildJsonObject { put("command", command); millis?.let { put("millis", it) } })
     }
@@ -54,15 +57,16 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
         tracker.keep()
         when (request) {
             is Request.Watch -> tracker.next(request.since, request.waitMs)
-            is Request.Do -> done { if (request.peer == null) onPhone(request.command) else onPeer(request.peer!!, request.command) }
+            // One after another there: two quick taps on play would otherwise both see it paused.
+            is Request.Do -> done { if (request.peer == null) onPhone(request.command) else peers.withLock { onPeer(request.peer!!, request.command) } }
             is Request.Browse -> browse(request)
             is Request.Play -> done { play(request) }
-            Request.Queue -> queue()
+            is Request.Queue -> queue(request.limit)
             is Request.Art -> art(request)
-            is Request.ContinueHere -> done {
+            is Request.ContinueHere -> done { peers.withLock {
                 client.post("/api/queue/history/restore", buildJsonObject { put("kind", "device"); put("peer", request.peer) })
-            }
-            is Request.TakeOver -> done { takeOver(request.peer) }
+            } }
+            is Request.TakeOver -> done { peers.withLock { takeOver(request.peer) } }
             Request.Outputs -> Reply.Outputs(outputs(client.get("/api/outputs", "discover" to true)))
             is Request.SetOutput -> done { client.post("/api/outputs", choice(request.output)); tracker.outputChanged() }
         }
@@ -166,7 +170,7 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
         return when (node) {
             Node.Home -> home()
             is Node.Playlists -> page("/api/playlists", "playlists", "playlist_folder" to node.folder)
-            Node.SmartPlaylists -> page("/api/smart-playlists", "smart_playlists")
+            is Node.SmartPlaylists -> page("/api/smart-playlists", "smart_playlists", "playlist_folder" to node.folder)
             Node.Albums -> page("/api/albums", "albums")
             Node.Artists -> page("/api/artists", "artists", "album_artists" to true)
             Node.Songs -> page("/api/tracks", "tracks")
@@ -248,14 +252,14 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
         }
     }
 
-    private suspend fun queue(): Reply {
-        val queue = client.get("/api/queue", "limit" to 100)
-        val rows = queue.list("window").mapNotNull { item ->
-            val position = item.long("position") ?: return@mapNotNull null
-            val track = item.obj("track") ?: return@mapNotNull null
-            Row("q$position", track.text("title").orEmpty(), track.text("artist").orEmpty(), artUri(track.text("uri")), uri = track.text("uri"))
-        }
+    private suspend fun queue(limit: Int): Reply {
+        val queue = client.get("/api/queue", "limit" to limit.coerceIn(1, 100))
         val first = queue.list("window").firstOrNull()?.long("position")?.toInt() ?: 0
+        // A row's place in the list is its place in the queue, so none is left out.
+        val rows = queue.list("window").mapIndexed { index, item ->
+            val track = item.obj("track")
+            Row("q${first + index}", track?.text("title").orEmpty(), track?.text("artist").orEmpty(), artUri(track?.text("uri")), uri = track?.text("uri"))
+        }
         return Reply.QueueRows(rows, first, queue.long("current_index")?.toInt(), queue.long("total")?.toInt() ?: rows.size)
     }
 
