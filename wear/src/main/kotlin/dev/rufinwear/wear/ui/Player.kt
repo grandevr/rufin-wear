@@ -8,6 +8,7 @@ import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -37,6 +39,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -68,10 +72,11 @@ import androidx.wear.compose.material3.Text
 import dev.rufinwear.protocol.Status
 import dev.rufinwear.wear.Remote
 import dev.rufinwear.wear.RemoteModel
+import dev.rufinwear.wear.time
 import kotlinx.coroutines.delay
 
 /** Where the player's buttons lead. */
-class PlayerActions(val queue: () -> Unit, val devices: () -> Unit, val more: () -> Unit, val library: () -> Unit)
+class PlayerActions(val queue: () -> Unit, val devices: () -> Unit, val more: () -> Unit, val up: () -> Unit, val library: () -> Unit)
 
 /**
  * What plays and its transport, in the three bands of the Wear media guidelines: what it is, the controls with the
@@ -82,6 +87,10 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
     val playback = remote.playback
     val peer = remote.peer
     val haptics = LocalHapticFeedback.current
+    val seconds = model.settings.skipSeconds
+    // Where a finger on the ring is, while it seeks.
+    var sought by remember { mutableStateOf<Float?>(null) }
+    val up by rememberUpdatedState(actions.up)
     var turned by remember { mutableFloatStateOf(0f) }
     var volumeShown by remember { mutableIntStateOf(0) }
     var volumeVisible by remember { mutableStateOf(false) }
@@ -100,6 +109,14 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
             true
         }
         .requestFocusOnHierarchyActive().focusable()
+        .then(if (ambient) Modifier else Modifier.pointerInput(Unit) {
+            var moved = 0f
+            detectVerticalDragGestures(onDragStart = { moved = 0f }) { _, by ->
+                val before = moved
+                moved += by
+                if (before > -SWIPE.toPx() && moved <= -SWIPE.toPx()) up()
+            }
+        })
     ) {
         val height = maxHeight
         val width = maxWidth
@@ -114,14 +131,15 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
                 .then(if (ambient) Modifier else Modifier.basicMarquee(iterations = 3, spacing = MarqueeSpacing(28.dp))),
                 style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, maxLines = 1,
                 overflow = if (ambient) TextOverflow.Ellipsis else TextOverflow.Clip)
-            Text(playback.artist, Modifier.padding(horizontal = width * 0.13f), style = MaterialTheme.typography.bodySmall,
+            val at = sought
+            Text(if (at == null) playback.artist else "${time((at * playback.durationMs).toLong())} / ${time(playback.durationMs)}", Modifier.padding(horizontal = width * 0.13f), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(Modifier.weight(1f).fillMaxWidth(), Arrangement.spacedBy(if (large) 8.dp else 4.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
                 val seekable = !ambient && (peer != null || playback.canSeek)
-                val side = if (large) 56.dp else 50.dp
-                Side(Icons.Rounded.SkipPrevious, "Previous", side, ambient, model::previous, "Back 20 seconds", { model.skip(false) }.takeIf { seekable })
-                PlayButton(model, remote, if (large) 80.dp else 68.dp, ambient)
-                Side(Icons.Rounded.SkipNext, "Next", side, ambient, model::next, "Forward 20 seconds", { model.skip(true) }.takeIf { seekable })
+                val side = if (large) 54.dp else 48.dp
+                Side(Icons.Rounded.SkipPrevious, "Previous", side, ambient, model::previous, "Back $seconds seconds", { model.skip(false) }.takeIf { seekable })
+                PlayButton(model, remote, if (large) 88.dp else 76.dp, ambient, sought) { sought = it }
+                Side(Icons.Rounded.SkipNext, "Next", side, ambient, model::next, "Forward $seconds seconds", { model.skip(true) }.takeIf { seekable })
             }
             // The device's name takes the place of the buttons' labels: it says where the sound is.
             val where = peer?.name ?: playback.castingTo
@@ -148,21 +166,26 @@ private fun Backdrop(cover: ImageBitmap) {
 }
 
 @Composable
-private fun PlayButton(model: RemoteModel, remote: Remote, size: Dp, ambient: Boolean) {
+private fun PlayButton(model: RemoteModel, remote: Remote, size: Dp, ambient: Boolean, sought: Float?, seeking: (Float?) -> Unit) {
     val playback = remote.playback
     val playing = playback.status == Status.Playing
     val position by produceState(remote.position(model.clock()), remote, ambient) {
         while (true) { value = remote.position(model.clock()); delay(if (ambient) 60_000L else 500L) }
     }
     val icon = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow
-    Box(Modifier.size(size), Alignment.Center) {
+    val button = size - 22.dp
+    val haptics = LocalHapticFeedback.current
+    Box(Modifier.size(size).ringSeek(playback.canSeek && playback.durationMs > 0 && !ambient, button / size, seeking) {
+        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+        model.seekTo((it * playback.durationMs).toLong())
+    }, Alignment.Center) {
         // Another device tells what it plays, not how far it is.
         if (playback.durationMs > 0 && !ambient) CircularProgressIndicator(
-            progress = { position.toFloat() / playback.durationMs }, Modifier.fillMaxSize(), strokeWidth = 4.dp,
+            progress = { sought ?: (position.toFloat() / playback.durationMs) }, Modifier.fillMaxSize(), strokeWidth = if (sought == null) 5.dp else 8.dp,
             colors = ProgressIndicatorDefaults.colors(trackColor = Color.White.copy(alpha = 0.22f)))
-        val inner = Modifier.size(size - 14.dp)
+        val inner = Modifier.size(button)
         if (ambient) IconButton({ model.playPause() }, inner) { Icon(icon, if (playing) "Pause" else "Play", Modifier.size(32.dp)) }
-        else FilledIconButton({ model.playPause() }, inner, shapes = IconButtonDefaults.animatedShapes()) {
+        else FilledIconButton({ model.playPause() }, inner, shapes = IconButtonDefaults.animatedShapes(pressedShape = Pressed)) {
             Icon(icon, if (playing) "Pause" else "Play", Modifier.size(34.dp))
         }
     }
@@ -196,5 +219,9 @@ private fun VolumeArc(volume: Float?) = Box(Modifier.fillMaxSize().background(Co
     }
 }
 
+/** Square enough to be felt, and round enough to stay inside the ring. */
+private val Pressed = RoundedCornerShape(34)
+
+private val SWIPE = 32.dp
 private const val CROWN_STEP = 40f
 private const val VOLUME_STEP = 0.04f

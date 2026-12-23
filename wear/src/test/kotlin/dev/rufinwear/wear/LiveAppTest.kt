@@ -3,6 +3,7 @@ package dev.rufinwear.wear
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Shader
 import androidx.compose.ui.platform.ViewRootForTest
@@ -15,7 +16,8 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onFirst
@@ -26,8 +28,10 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.ExperimentalTestApi
 import dev.rufinwear.protocol.Command
+import dev.rufinwear.protocol.Mode
 import dev.rufinwear.protocol.Node
 import dev.rufinwear.protocol.Playback
 import dev.rufinwear.protocol.Problem
@@ -47,10 +51,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -74,7 +81,7 @@ class LiveAppTest(private val size: Int) {
         @JvmStatic @ParameterizedRobolectricTestRunner.Parameters(name = "{0}dp") fun sizes() = listOf(arrayOf<Any>(192), arrayOf<Any>(228))
     }
 
-    @get:Rule val ui = createComposeRule()
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private class Store(override val address: String, override var signIn: SignIn?) : SignInStore
@@ -98,7 +105,7 @@ class LiveAppTest(private val size: Int) {
 
     private fun show(link: PhoneLink, ambient: Boolean = false): RemoteModel {
         RuntimeEnvironment.setQualifiers("w${size}dp-h${size}dp-small-notlong-round-watch-xhdpi")
-        val model = RemoteModel(link)
+        val model = RemoteModel(link, Settings(RuntimeEnvironment.getApplication()))
         scope.launch { model.follow { ambient } }
         ui.setContent { RemoteApp(model, ambient) }
         return model
@@ -137,15 +144,28 @@ class LiveAppTest(private val size: Int) {
     private fun tapRow(text: String) { await(hasScrollAction()); scrollTo(text); tap(text) }
     private fun scrollTo(text: String) { ui.onAllNodes(hasScrollAction()).onLast().performScrollToNode(hasText(text, substring = true)); ui.waitForIdle() }
 
+    private fun picture(root: SemanticsMatcher = isRoot()): Bitmap {
+        // A dialog has a window of its own, which captureToImage takes for the one behind it.
+        val view = (ui.onAllNodes(root).onLast().fetchSemanticsNode().root as ViewRootForTest).view
+        val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        ui.runOnUiThread { view.draw(Canvas(image)) }
+        return image
+    }
+
+    /** The colors of the play button and of the cover behind the player. */
+    private fun colors(): Pair<Int, Int> {
+        repeat(30) { Thread.sleep(40); ui.mainClock.advanceTimeBy(100); ui.waitForIdle() }
+        val play = ui.onAllNodes(hasContentDescription("Pause")).onFirst().fetchSemanticsNode().boundsInRoot
+        val image = picture()
+        return image.getPixel((play.left + play.width * 0.2f).toInt(), play.center.y.toInt()) to image.getPixel(image.width / 2, (play.bottom + image.height * 0.06f).toInt())
+    }
+
     /** The screen as the round glass shows it. */
     private fun shot(name: String, showing: String? = null) {
         // Covers come after the rows they belong to.
         repeat(8) { Thread.sleep(40); ui.mainClock.advanceTimeBy(100); ui.waitForIdle() }
         val root = if (showing == null) isRoot() else isRoot() and hasAnyDescendant(hasText(showing))
-        // A dialog has a window of its own, which captureToImage takes for the one behind it.
-        val view = (ui.onAllNodes(root).onLast().fetchSemanticsNode().root as ViewRootForTest).view
-        val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        ui.runOnUiThread { view.draw(Canvas(image)) }
+        val image = picture(root)
         val round = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
         Canvas(round).drawCircle(image.width / 2f, image.height / 2f, image.width / 2f,
             Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = BitmapShader(image, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) })
@@ -248,6 +268,79 @@ class LiveAppTest(private val size: Int) {
         press("More"); await("Continue on phone"); if (!offered) shot("more-desktop")
         tapRow("Continue on phone"); phone.until("continued here") { it.title.startsWith("A Very Long") }
         desktop.until("it paused there") { it.status == Status.Paused }
+    }
+
+    @Test fun `the cover and the colors follow the song`() {
+        val phone = rufin("RUFIN_LIVE"); phone.start("Harbour Lights")
+        runBlocking {
+            val row = (phone.handle(Request.Browse(Node.Albums)) as Reply.Page).rows.first { it.title == "Rooms Without Doors" }
+            phone.handle(Request.Play(row.play!!, Mode.Next))
+        }
+        phone.until("queued") { it.title == "Slow Tide" && it.queueTotal > 3 }
+        show(DirectLink(phone)); await("Slow Tide")
+        val before = colors()
+        press("Next"); await("Hallway")
+        val after = colors()
+        assertNotEquals("the button", before.first, after.first)
+        assertNotEquals("the cover", before.second, after.second)
+    }
+
+    @Test fun `a slow cover leaves the background blank, and the next one is there in advance`() {
+        val phone = rufin("RUFIN_LIVE"); phone.start("Harbour Lights")
+        val rows = runBlocking { (phone.handle(Request.Browse(Node.Albums)) as Reply.Page).rows }
+        fun next(album: String) = runBlocking { phone.handle(Request.Play(rows.first { it.title == album }.play!!, Mode.Next)) }
+        next("Rooms Without Doors"); phone.until("queued") { it.title == "Slow Tide" && it.queueTotal > 3 }
+        val open = MutableStateFlow(true)
+        show(object : PhoneLink by DirectLink(phone) {
+            val direct = DirectLink(phone)
+            override suspend fun ask(request: Request): Reply { if (request is Request.Art) open.first { it }; return direct.ask(request) }
+        })
+        await("Slow Tide"); val first = colors()
+        assertNotEquals("the first cover", Color.BLACK, first.second)
+        // By now the next cover came, so a stuck connection does not matter to it.
+        ui.mainClock.advanceTimeBy(2_000); repeat(20) { Thread.sleep(50); ui.waitForIdle() }
+        open.value = false
+        press("Next"); await("Hallway"); val second = colors()
+        assertNotEquals("the next cover is there", Color.BLACK, second.second)
+        assertNotEquals("it is another one", first.second, second.second)
+        phone.start("Zimní zahrada"); await("Sníh")
+        assertEquals("blank until its cover comes", Color.BLACK, colors().second)
+        open.value = true
+        assertNotEquals("its cover", Color.BLACK, colors().second)
+    }
+
+    @Test fun `seeks on the ring`() {
+        val phone = rufin("RUFIN_LIVE"); phone.start("Harbour Lights"); phone.until("plays") { it.title == "Slow Tide" }
+        show(DirectLink(phone)); await(hasContentDescription("Pause"))
+        val length = phone.now().durationMs
+        val button = ui.onAllNodes(hasContentDescription("Pause")).onFirst().fetchSemanticsNode().boundsInRoot
+        val ring = button.width / 2 + (if (size >= 225) 8 else 8) * 2f
+        fun at(turn: Double) = button.center + Offset((ring * Math.sin(turn * 2 * Math.PI)).toFloat(), (-ring * Math.cos(turn * 2 * Math.PI)).toFloat())
+        val screen = ui.onAllNodes(isRoot()).onFirst()
+        screen.performTouchInput { down(at(0.5)); up() }
+        phone.until("a tap at the bottom is the middle of the song") { it.positionMs in (length * 0.45).toLong()..(length * 0.55).toLong() + 4_000 }
+        screen.performTouchInput { down(at(0.5)); for (step in 1..10) moveTo(at(0.5 - step * 0.03)) }; ui.waitForIdle(); shot("seek")
+        screen.performTouchInput { up() }
+        phone.until("a drag along the ring goes back") { it.positionMs in (length * 0.15).toLong()..(length * 0.25).toLong() + 4_000 }
+        assertEquals(Status.Playing, phone.now().status)
+        // Past the top it stops at the start.
+        screen.performTouchInput { down(at(0.1)); for (step in 1..10) moveTo(at(0.1 - step * 0.03)); up() }
+        phone.until("back to the start") { it.positionMs < 6_000 }
+        screen.performTouchInput { down(button.center) }; ui.mainClock.advanceTimeBy(300); shot("pressed"); screen.performTouchInput { up() }
+        phone.until("the button still pauses") { it.status == Status.Paused }
+    }
+
+    @Test fun `swipes up to what the settings say, and holds skip as far as they say`() {
+        val phone = rufin("RUFIN_LIVE"); phone.start("Harbour Lights"); phone.until("plays") { it.title == "Slow Tide" }
+        show(DirectLink(phone)); await(hasContentDescription("Pause"))
+        fun up() { ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeUp(startY = bottom * 0.8f, endY = bottom * 0.2f) }; ui.waitForIdle() }
+        fun back() { ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }; ui.waitForIdle() }
+        up(); await("Playback"); tapRow("Settings"); await("Swipe up on the player"); shot("settings")
+        tapRow("Queue"); scrollTo("20 s"); press("Longer"); await("30 s"); shot("settings-end")
+        back(); back(); await(hasContentDescription("Pause"))
+        val from = phone.now().positionMs
+        hold("Next"); phone.until("30 seconds on") { it.title == "Slow Tide" && it.positionMs - from in 28_000..38_000 }
+        up(); await("Queue ·")
     }
 
     @Test fun `always on`() {

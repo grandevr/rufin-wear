@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<RemoteModel> {
-        viewModelFactory { initializer { RemoteModel(WearLink(applicationContext)) } }
+        viewModelFactory { initializer { RemoteModel(WearLink(applicationContext), Settings(applicationContext)) } }
     }
     private var ambient by mutableStateOf(false)
 

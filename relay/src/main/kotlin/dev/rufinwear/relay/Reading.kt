@@ -13,7 +13,7 @@ import kotlinx.serialization.json.JsonObject
 // Rufin's answers as the watch gets them. A row of Rufin's is about 2 KB, mostly links for its web page; over
 // Bluetooth only what the watch shows is worth sending.
 
-/** Keys of covers: a media address, or a picture Rufin named. */
+/** Keys of covers: a media address, a picture Rufin named, or a playlist, smart playlist or genre by its number. */
 internal fun artUri(uri: String?) = uri?.takeIf { it.isNotEmpty() }?.let { "u:$it" }
 internal fun artPicture(picture: String?) = picture?.takeIf { it.isNotEmpty() }?.let { "p:$it" }
 
@@ -103,9 +103,9 @@ internal fun row(json: JsonObject, index: Int, page: Node?, query: String = "", 
     return when (json.text("kind")) {
         "album" -> opens(Node.Album(id), json.text("artist").orEmpty(), uri)
         "artist" -> opens(Node.Artist(id), count, uri)
-        "genre" -> opens(Node.Genre(id), count, null)
-        "playlist" -> opens(Node.Playlist(id), count, null)
-        "smart-playlist" -> opens(Node.SmartPlaylist(id), "", null)
+        "genre" -> opens(Node.Genre(id), count, "g:$id")
+        "playlist" -> opens(Node.Playlist(id), count, "l:$id")
+        "smart-playlist" -> opens(Node.SmartPlaylist(id), "", "m:$id")
         "playlist-folder" -> opens(Node.Playlists(id), "Folder", null).copy(play = null)
         else -> null
     }

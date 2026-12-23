@@ -9,11 +9,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +41,7 @@ import dev.rufinwear.protocol.Request
 import dev.rufinwear.protocol.Wire
 import dev.rufinwear.wear.Remote
 import dev.rufinwear.wear.RemoteModel
+import dev.rufinwear.wear.SwipeUp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -47,8 +50,11 @@ import kotlinx.coroutines.launch
 fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostController = rememberSwipeDismissableNavController()) {
     val remote by model.now.collectAsState()
     // It backs the whole screen, blurred by its own size.
-    val cover = rememberCover(model, remote.playback.art, 160.dp)
-    val seed = remember(cover) { cover?.seed() }
+    // These are read inside the screens: the navigation keeps a screen as it was made, with the values of that moment.
+    val upcoming = if (ambient || remote.peer != null) null else remote.playback.run { Triple(queuePosition, queueTotal, shuffle) }
+    val cover = rememberBackdrop(model, remote.playback.art, 120.dp, upcoming)
+    val seed = remember { derivedStateOf { cover.value?.seed() } }
+    val dimmed = rememberUpdatedState(ambient)
     val pager = rememberPagerState { 2 }
     val scope = rememberCoroutineScope()
 
@@ -63,28 +69,33 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
         AppScaffold {
             SwipeDismissableNavHost(navigation, HOME) {
                 composable(HOME) {
-                    Home(model, remote, cover, seed, ambient, pager, PlayerActions(
+                    Home(model, remote, cover.value, seed.value, dimmed.value, pager, PlayerActions(
                         queue = { navigation.navigate(QUEUE) },
                         devices = { navigation.navigate(DEVICES) },
                         more = { navigation.navigate(MORE) },
+                        // Rufin Connect doesn't tell another device's queue.
+                        up = { navigation.navigate(if (model.settings.swipeUp == SwipeUp.Queue && remote.peer == null) QUEUE else MORE) },
                         library = { scope.launch { pager.animateScrollToPage(1) } },
                     ), ::browse)
                 }
                 composable(QUEUE) {
                     val playing = remote.state?.playback
-                    RemoteTheme(seed) { QueueScreen(model, "${playing?.uri} ${playing?.queuePosition}" to (playing?.queueTotal ?: 0), ::toPlayer) }
+                    RemoteTheme(seed.value) { QueueScreen(model, "${playing?.uri} ${playing?.queuePosition}" to (playing?.queueTotal ?: 0), ::toPlayer) }
                 }
-                composable(DEVICES) { RemoteTheme(seed) { DevicesScreen(model, remote, ::toPlayer) } }
-                composable(MORE) { RemoteTheme(seed) { MoreScreen(model, remote, { navigation.navigate(QUEUE) }, ::toPlayer) } }
+                composable(DEVICES) { RemoteTheme(seed.value) { DevicesScreen(model, remote, ::toPlayer) } }
+                composable(MORE) {
+                    RemoteTheme(seed.value) { MoreScreen(model, remote, { navigation.navigate(QUEUE) }, { navigation.navigate(SETTINGS) }, ::toPlayer) }
+                }
+                composable(SETTINGS) { RemoteTheme(seed.value) { SettingsScreen(model.settings) } }
                 composable("$BROWSE/{page}/{title}/{query}") { entry ->
                     val arguments = entry.arguments!!
-                    RemoteTheme(seed) {
+                    RemoteTheme(seed.value) {
                         BrowseScreen(model, page(arguments.getString("page")!!), text(arguments.getString("title")!!), text(arguments.getString("query")!!),
                             { node, title -> browse(node, title) }, ::toPlayer)
                     }
                 }
             }
-            RemoteTheme(seed) { Notice(model) }
+            RemoteTheme(seed.value) { Notice(model) }
         }
     }
 }
@@ -129,6 +140,7 @@ private const val HOME = "home"
 private const val QUEUE = "queue"
 private const val DEVICES = "devices"
 private const val MORE = "more"
+private const val SETTINGS = "settings"
 private const val BROWSE = "browse"
 private const val PATIENCE = 5_000L
 

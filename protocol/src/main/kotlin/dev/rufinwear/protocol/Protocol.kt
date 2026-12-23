@@ -64,6 +64,7 @@ sealed interface Command {
     @Serializable data object Next : Command
     @Serializable data object Previous : Command
     @Serializable data class SeekBy(val ms: Long) : Command
+    @Serializable data class SeekTo(val ms: Long) : Command
     @Serializable data class Volume(val value: Float) : Command
     @Serializable data class Shuffle(val on: Boolean) : Command
     @Serializable data class SetRepeat(val mode: Repeat) : Command

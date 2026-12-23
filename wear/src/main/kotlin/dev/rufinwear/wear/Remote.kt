@@ -53,7 +53,7 @@ data class Remote(
     }
 }
 
-class RemoteModel(private val link: PhoneLink) : ViewModel() {
+class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewModel() {
     private val remote = MutableStateFlow(Remote())
     val now: StateFlow<Remote> = remote.asStateFlow()
 
@@ -125,11 +125,14 @@ class RemoteModel(private val link: PhoneLink) : ViewModel() {
     fun previous() = command(Command.Previous)
     fun seekBy(ms: Long) = command(Command.SeekBy(ms)) { copy(positionMs = (positionMs + ms).coerceIn(0, maxOf(0, durationMs))) }
 
+    fun seekTo(ms: Long) = command(Command.SeekTo(ms)) { copy(positionMs = ms) }
+
     /** What a long press on the skip buttons does. Another device shows no progress, so a notice tells that it moved. */
     fun skip(forward: Boolean) {
-        val ms = if (forward) SKIP else -SKIP
+        val seconds = settings.skipSeconds
+        val ms = seconds * if (forward) 1_000L else -1_000L
         val peer = remote.value.peer ?: return seekBy(ms)
-        act(done = if (forward) "+20 seconds" else "−20 seconds") { link.get(Request.Do(Command.SeekBy(ms), peer.id)) }
+        act(done = "${if (forward) "+" else "−"}$seconds seconds") { link.get(Request.Do(Command.SeekBy(ms), peer.id)) }
     }
     fun shuffle(on: Boolean) = command(Command.Shuffle(on)) { copy(shuffle = on) }
     fun repeat(mode: dev.rufinwear.protocol.Repeat) = command(Command.SetRepeat(mode)) { copy(repeat = mode) }
@@ -190,20 +193,37 @@ class RemoteModel(private val link: PhoneLink) : ViewModel() {
 
     suspend fun ask(request: Request): Reply = link.get(request)
 
-    private class Cover(val image: ImageBitmap?)
-    private val covers = LruCache<String, Cover>(48)
+    private val covers = LruCache<String, ImageBitmap>(48)
 
-    /** The cover [key] about [size] pixels wide, or null when there is none. */
+    /** The cover [key] about [size] pixels wide, or null when there is none. One that fails to come is asked for again. */
     suspend fun cover(key: String, size: Int): ImageBitmap? {
         val id = "$size $key"
-        covers[id]?.let { return it.image }
-        val bytes = try { (link.get(Request.Art(key, size)) as Reply.Image).bytes } catch (failure: Exception) {
+        covers[id]?.let { return it }
+        var tries = 0
+        var bytes: ByteArray? = null
+        while (bytes == null) bytes = try { (link.get(Request.Art(key, size)) as Reply.Image).bytes } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
-            return null
+            if (++tries == COVER_TRIES) return null
+            delay(RETRY)
+            null
         }
         val image = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
-        covers.put(id, Cover(image))
+        // One that is missing may still come: Rufin fetches covers from a server as they are needed.
+        image?.let { covers.put(id, it) }
         return image
+    }
+
+    fun coverAtHand(key: String, size: Int): ImageBitmap? = covers["$size $key"]
+
+    /** Gets the covers of the song after this one, so they are here when it starts. */
+    suspend fun prepareNext(vararg sizes: Int) {
+        val queue = try { link.get(Request.Queue) as Reply.QueueRows } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            return
+        }
+        val current = queue.current ?: return
+        val art = queue.rows.getOrNull(current - queue.first + 1)?.art ?: return
+        sizes.forEach { cover(art, it) }
     }
 
     fun clock() = SystemClock.elapsedRealtime()
@@ -211,12 +231,12 @@ class RemoteModel(private val link: PhoneLink) : ViewModel() {
     private companion object {
         const val WAIT = 5_000L
         const val RETRY = 2_000L
+        const val COVER_TRIES = 3
         const val AMBIENT_PAUSE = 20_000L
         const val CONFIRM = 1_500L
         const val VOLUME_PAUSE = 90L
 
         /** Where the volume of a device that has not said its own starts: low, so nobody is startled. */
-        const val SKIP = 20_000L
         const val PEER_START = 0.2f
     }
 }

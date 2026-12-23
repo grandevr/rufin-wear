@@ -12,7 +12,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,19 +40,45 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import dev.rufinwear.wear.RemoteModel
 import dev.rufinwear.wear.Trouble
 import dev.rufinwear.wear.told
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
-fun rememberCover(model: RemoteModel, key: String?, size: Dp): ImageBitmap? {
+fun rememberCover(model: RemoteModel, key: String?, size: Dp): State<ImageBitmap?> {
     val pixels = with(LocalDensity.current) { size.roundToPx() }
-    val cover by produceState<ImageBitmap?>(null, key, pixels) { value = key?.let { model.cover(it, pixels) } }
-    return cover
+    return produceState<ImageBitmap?>(null, key, pixels) { value = key?.let { model.cover(it, pixels) } }
 }
+
+/** The cover behind the player: nothing at first, then a coarse one that comes fast, then the one of [size]. */
+@Composable
+fun rememberBackdrop(model: RemoteModel, key: String?, size: Dp, prepare: Any?): State<ImageBitmap?> {
+    val density = LocalDensity.current
+    val fine = with(density) { size.roundToPx() }
+    val coarse = with(density) { COARSE.roundToPx() }
+    LaunchedEffect(key, prepare) {
+        if (key == null || prepare == null) return@LaunchedEffect
+        // Not for songs that are skipped past, and after this one's own cover.
+        delay(SETTLED)
+        model.prepareNext(coarse, fine)
+    }
+    return produceState<ImageBitmap?>(null, key, fine) {
+        value = key?.let { model.coverAtHand(it, fine) ?: model.coverAtHand(it, coarse) }
+        if (key == null) return@produceState
+        val first = launch { model.cover(key, coarse)?.let { if (value == null) value = it } }
+        val cover = model.cover(key, fine)
+        first.join()
+        if (cover != null) value = cover
+    }
+}
+
+private val COARSE = 24.dp
+private const val SETTLED = 1_500L
 
 /** A cover, or [fallback] in its place. */
 @Composable
 fun Cover(model: RemoteModel, key: String?, fallback: ImageVector, round: Boolean = false, size: Dp = 36.dp) {
     val shape = if (round) CircleShape else RoundedCornerShape(8.dp)
-    val cover = rememberCover(model, key, size)
+    val cover = rememberCover(model, key, size).value
     if (cover != null) Image(cover, null, Modifier.size(size).clip(shape), contentScale = ContentScale.Crop)
     else Box(Modifier.size(size).background(MaterialTheme.colorScheme.surfaceContainerHigh, shape), Alignment.Center) {
         Icon(fallback, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)

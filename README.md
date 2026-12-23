@@ -27,7 +27,10 @@ Then open Rufin Wear on your watch.
 ## Tips
 
 - Swipe left from the player to reach your library.
+- Drag along the ring around the play button to move through the song.
+- Swipe up from the player for volume, shuffle and more.
 - Hold the next or previous button to skip 20 seconds.
+- Open **More**, then **Settings**, to make the swipe up open the queue instead, or to change how far holding a button skips.
 - Hold a song, album or playlist to play it next or add it to the queue.
 - Tap the devices button to choose what you control.
 
@@ -40,7 +43,7 @@ Then open Rufin Wear on your watch.
 
 When you press play on your computer, your computer is in charge of the music. Rufin tells your phone and watch which song is playing there, but not how far along it is.
 
-You can still hold next or previous to skip 20 seconds. The app pauses the music for a moment to find out where the song is, then skips and carries on. Rufin only shares this while your phone isn't playing anything itself.
+You can still hold next or previous to skip. The app pauses the music for a moment to find out where the song is, then skips and carries on. Rufin only shares this while your phone isn't playing anything itself.
 
 To get the progress bar and normal seeking, let your phone take charge: open **More** and tap **Take over**. The sound stays on your computer. This needs Rufin 0.23.0 or later on both devices.
 

@@ -81,6 +81,7 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
             Command.Next -> playback("next")
             Command.Previous -> playback("previous")
             is Command.SeekBy -> playback("seek") { put("offset_ms", command.ms) }
+            is Command.SeekTo -> playback("seek") { put("position_ms", command.ms) }
             is Command.Volume -> {
                 val level = command.value.coerceIn(0f, 1f)
                 val phone = host.volume
@@ -261,7 +262,7 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
     private suspend fun art(request: Request.Art): Reply {
         val size = request.size.coerceIn(24, 480)
         val value = request.key.drop(2)
-        val name = if (request.key.startsWith("p:")) "picture" else "uri"
+        val name = when (request.key.take(2)) { "p:" -> "picture"; "l:" -> "playlist"; "m:" -> "smart_playlist"; "g:" -> "genre"; else -> "uri" }
         val image = client.bytes("/api/artwork", name to value, "size" to size)
             ?.let { if (it.size <= Wire.MAX_REPLY / 3) it else host.shrink(it, size) }
         return if (image == null || image.size > Wire.MAX_REPLY) Reply.Image(ByteArray(0)) else Reply.Image(image)

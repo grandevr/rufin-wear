@@ -4,8 +4,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Cast
@@ -13,10 +15,13 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Forward30
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -49,6 +54,8 @@ import dev.rufinwear.protocol.Reply
 import dev.rufinwear.protocol.Request
 import dev.rufinwear.wear.Remote
 import dev.rufinwear.wear.RemoteModel
+import dev.rufinwear.wear.Settings
+import dev.rufinwear.wear.SwipeUp
 import dev.rufinwear.wear.time
 import kotlinx.coroutines.CancellationException
 
@@ -108,7 +115,7 @@ private fun Note(text: String) = Text(text, Modifier.fillMaxWidth(), style = Mat
 
 /** Everything the player has no room for. */
 @Composable
-fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, close: () -> Unit) {
+fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, settings: () -> Unit, close: () -> Unit) {
     val playback = remote.playback
     val peer = remote.peer
     ListScreen { spec ->
@@ -130,6 +137,7 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, close: () 
             item { ListRow("Continue on phone", { model.continueHere(peer.id) }, spec, "Pauses ${peer.name}") { Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(24.dp)) } }
             // Rufin Connect tells what a device plays, not its volume, order or queue.
             item { Note("${peer.name} doesn't report its volume. It starts low when you change it here.") }
+            item { ListRow("Settings", settings, spec) { Icon(Icons.Rounded.Settings, null, Modifier.size(24.dp)) } }
             return@ListScreen
         }
         item {
@@ -156,6 +164,30 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, close: () 
         item {
             ListRow("Sleep timer", { model.sleep(if (playback.sleeping) 0 else 30) }, spec, if (playback.sleeping) "On · tap to turn off" else "Pause in 30 minutes",
                 selected = playback.sleeping) { Icon(Icons.Rounded.Bedtime, null, Modifier.size(24.dp)) }
+        }
+        item { ListRow("Settings", settings, spec) { Icon(Icons.Rounded.Settings, null, Modifier.size(24.dp)) } }
+    }
+}
+
+@Composable
+fun SettingsScreen(settings: Settings) = ListScreen { spec ->
+    item { ListHeader(Modifier.transformedHeight(this, spec)) { Text("Settings") } }
+    item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("Swipe up on the player") } }
+    item {
+        ListRow("Playback menu", { settings.swipeUp = SwipeUp.Menu }, spec, selected = settings.swipeUp == SwipeUp.Menu) { Icon(Icons.Rounded.MoreHoriz, null, Modifier.size(24.dp)) }
+    }
+    item {
+        ListRow("Queue", { settings.swipeUp = SwipeUp.Queue }, spec, selected = settings.swipeUp == SwipeUp.Queue) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(24.dp)) }
+    }
+    item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("Hold next or previous") } }
+    item {
+        val seconds = settings.skipSeconds
+        Row(Modifier.fillMaxWidth().transformedHeight(this, spec), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+            val less = Settings.SKIPS.lastOrNull { it < seconds }
+            val more = Settings.SKIPS.firstOrNull { it > seconds }
+            FilledTonalIconButton({ less?.let { settings.skipSeconds = it } }, enabled = less != null) { Icon(Icons.Rounded.Remove, "Shorter") }
+            Text("$seconds s", Modifier.widthIn(min = 52.dp), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+            FilledTonalIconButton({ more?.let { settings.skipSeconds = it } }, enabled = more != null) { Icon(Icons.Rounded.Add, "Longer") }
         }
     }
 }
