@@ -89,6 +89,10 @@ internal class StateTracker(private val client: RufinClient, private val host: H
         host.release()
     }
 
+    /** Lets go of a Rufin that something else woke, unless a watch is being served, which needs it still. */
+    @Synchronized
+    fun releaseIfIdle() { if (job?.isActive != true) host.release() }
+
     fun outputChanged() { outputChecks.trySend(Unit) }
 
     suspend fun next(since: Long, waitMs: Long): Reply {

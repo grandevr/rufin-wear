@@ -36,6 +36,27 @@ class PositionTest {
         start()
     }
 
+    @Test fun `closing the setup screen does not take Rufin away from a watch`() {
+        val scope = CoroutineScope(Dispatchers.Default)
+        var releases = 0
+        val relay = Relay(RufinClient(object : SignInStore {
+            override var signIn: SignIn? = SignIn.Token("t")
+            override val address = "http://127.0.0.1:${server.address.port}"
+        }), object : Host {
+            override val volume = null
+            override val rufinInstalled = true
+            override fun wake() = Unit
+            override fun release() { releases++ }
+            override fun shrink(image: ByteArray, size: Int) = null
+        }, scope)
+        relay.releaseIfIdle()
+        assertEquals("nobody watches", 1, releases)
+        runBlocking { relay.handle(Request.Watch(0, 5_000)) }
+        relay.releaseIfIdle()
+        assertEquals("a watch does", 1, releases)
+        relay.close(); scope.cancel(); next.countDown(); server.stop(0)
+    }
+
     @Test fun `a song that starts at zero, as the one before did, is at zero`() {
         val scope = CoroutineScope(Dispatchers.Default)
         val relay = Relay(RufinClient(object : SignInStore {

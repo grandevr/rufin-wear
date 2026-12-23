@@ -77,6 +77,8 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
 
     fun close() = tracker.stop()
 
+    fun releaseIfIdle() = tracker.releaseIfIdle()
+
     private suspend fun done(action: suspend () -> Unit): Reply { action(); return Reply.Done }
 
     private suspend fun onPhone(command: Command) {

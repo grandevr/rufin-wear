@@ -141,7 +141,7 @@ private fun Screen(app: App, openRufin: () -> Unit, openHelp: () -> Unit) {
     LaunchedEffect(owner, round) {
         owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             // What it woke Rufin for ends with this screen; a watch that asks holds Rufin by itself.
-            try { while (true) { setup = check(app); delay(1_500) } } finally { app.host.release() }
+            try { while (true) { setup = check(app); delay(1_500) } } finally { app.relay.releaseIfIdle() }
         }
     }
     LaunchedEffect(owner) {
