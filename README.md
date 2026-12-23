@@ -17,7 +17,7 @@ Control [Rufin](https://github.com/rufin-app/rufin) from your Wear OS watch.
 You need Rufin on your Android phone and a watch with Wear OS 3 or later.
 
 1. Install the phone app on your phone and the watch app on your watch. Use the same version of both.
-   The watch app has to be [sent over from a computer](https://developer.android.com/training/wearables/get-started/debugging) with `adb install`.
+   You can put the watch app on your watch straight from your phone with [Wear Installer 2](https://freepoc.org/wear-installer-2-help-page/) (choose **Custom APK**), or from a computer with `adb install`.
 2. In Rufin, open the **Controller** page and turn on **Enable Controller**.
 3. Open Rufin Wear on your phone. It shows a six-digit code.
 4. In Rufin, choose **Approve** next to **Quick Connect** and enter the code.

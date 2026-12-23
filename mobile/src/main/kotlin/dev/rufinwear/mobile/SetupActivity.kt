@@ -184,8 +184,8 @@ fun SetupScreen(setup: Setup, watch: Watch, port: String, onPort: (String) -> Un
             when (watch) {
                 Watch.Checking -> Step("Looking for your watch…", "")
                 is Watch.Ready -> Step("Watch ready", "Open Rufin Wear on ${watch.name}.")
-                is Watch.WithoutApp -> Step("Rufin Wear isn't on your watch yet", "${watch.name} is connected. Install the watch app on it from a computer. " +
-                    "This changes by itself once the app is there.") { Button(openHelp) { Text("How to connect the watch") } }
+                is Watch.WithoutApp -> Step("Rufin Wear isn't on your watch yet", "${watch.name} is connected. You can install the watch app from this phone with Wear Installer 2, or from a computer. " +
+                    "This changes by itself once the app is there.") { Button(openHelp) { Text("How to install it") } }
                 Watch.None -> Step("No watch connected", "Check that your Wear OS watch is on, nearby and paired with this phone.")
             }
         }
@@ -214,6 +214,6 @@ private fun Step(title: String, text: String, action: @Composable () -> Unit = {
     }
 }
 
-private const val HELP = "https://developer.android.com/training/wearables/get-started/debugging"
+private const val HELP = "https://freepoc.org/wear-installer-2-help-page/"
 private val Light = lightColorScheme(primary = Color(0xFF7A3E6B), onPrimary = Color.White)
 private val Dark = darkColorScheme(primary = Color(0xFFF6D9A8), onPrimary = Color(0xFF3A2440))
