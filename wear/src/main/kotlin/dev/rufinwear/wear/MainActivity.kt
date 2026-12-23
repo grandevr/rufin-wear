@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<RemoteModel> {
-        viewModelFactory { initializer { RemoteModel(WearLink(applicationContext), Settings(applicationContext)) } }
+        viewModelFactory { initializer { RemoteModel(WearLink(applicationContext), Settings(applicationContext), Pins(applicationContext)) } }
     }
     private val ambient = MutableStateFlow(false)
 

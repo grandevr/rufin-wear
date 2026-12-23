@@ -1,14 +1,9 @@
 package dev.rufinwear.wear
 
-import androidx.core.content.edit
 import androidx.concurrent.futures.CallbackToFutureAdapter
-import androidx.wear.protolayout.ActionBuilders.AndroidActivity
-import androidx.wear.protolayout.ActionBuilders.LaunchAction
-import androidx.wear.protolayout.ActionBuilders.LoadAction
 import androidx.wear.protolayout.DeviceParametersBuilders.DeviceParameters
 import androidx.wear.protolayout.DimensionBuilders.expand
 import androidx.wear.protolayout.LayoutElementBuilders.LayoutElement
-import androidx.wear.protolayout.ModifiersBuilders.Clickable
 import androidx.wear.protolayout.ResourceBuilders.AndroidImageResourceByResId
 import androidx.wear.protolayout.ResourceBuilders.ImageResource
 import androidx.wear.protolayout.ResourceBuilders.Resources
@@ -66,17 +61,7 @@ class PlayerTile : TileService() {
         null to failure.trouble()
     }
 
-    /**
-     * The button of a press, once: the system may tell the last press again when it only wants the tile afresh.
-     * Each tile's buttons are therefore named apart, and quick presses on one tile all count.
-     */
-    internal fun pressed(id: String): String {
-        val now = System.currentTimeMillis()
-        val seen = getSharedPreferences("tile", MODE_PRIVATE)
-        if (id.isEmpty() || (seen.getString("pressed", null) == id && now - seen.getLong("at", 0) !in 0..QUICK)) return ""
-        seen.edit { putString("pressed", id); putLong("at", now) }
-        return id.substringBefore('#')
-    }
+    internal fun pressed(id: String): String = pressed(id, "tile")
 
     private suspend fun read(link: PhoneLink, clicked: String): Playback {
         val command = when (clicked) { TOGGLE -> Command.PlayPause; NEXT -> Command.Next; PREVIOUS -> Command.Previous; else -> null }
@@ -98,18 +83,15 @@ class PlayerTile : TileService() {
                     buttonGroupItem { button(NEXT, "Next") }
                 }
             },
-            bottomSlot = { textEdgeButton(onClick = open()) { text("Open".layoutString) } },
+            bottomSlot = { textEdgeButton(onClick = openApp()) { text("Open".layoutString) } },
         )
     }
 
     private fun androidx.wear.protolayout.material3.MaterialScope.button(id: String, label: String, image: String = id) = iconButton(
-        onClick = Clickable.Builder().setId("$id#${System.currentTimeMillis()}").setOnClick(LoadAction.Builder().build()).build(),
+        onClick = press(id),
         modifier = LayoutModifier.contentDescription(label), width = expand(), height = expand(),
         colors = filledTonalButtonColors(), iconContent = { icon(image) },
     )
-
-    private fun open() = Clickable.Builder().setId("open").setOnClick(LaunchAction.Builder().setAndroidActivity(
-        AndroidActivity.Builder().setPackageName(packageName).setClassName(MainActivity::class.java.name).build()).build()).build()
 
     override fun onTileResourcesRequest(request: RequestBuilders.ResourcesRequest): ListenableFuture<Resources> = CallbackToFutureAdapter.getFuture {
         it.set(resources()); "resources"
@@ -126,7 +108,6 @@ class PlayerTile : TileService() {
     private companion object {
         const val RESOURCES = "1"
         const val FRESH = 60_000L
-        const val QUICK = 5_000L
         const val TOGGLE = "play"
         const val PAUSE = "pause"
         const val NEXT = "next"

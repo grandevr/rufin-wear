@@ -32,6 +32,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +71,8 @@ sealed interface Setup {
 /** The watch's side: whether one is there and has the watch app. */
 sealed interface Watch {
     data object Checking : Watch
-    data class Ready(val name: String) : Watch
+    /** [outdated] is a watch app older than the one this app carries. */
+    data class Ready(val name: String, val outdated: Boolean = false) : Watch
     data class WithoutApp(val name: String) : Watch
     data object None : Watch
 }
@@ -81,13 +83,9 @@ class SetupActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MaterialTheme(if (isSystemInDarkTheme()) Dark else Light) {
-                Surface(Modifier.fillMaxSize()) { Screen(application as App, ::openRufin, ::openHelp) }
+                Surface(Modifier.fillMaxSize()) { Screen(application as App, ::openRufin) }
             }
         }
-    }
-
-    private fun openHelp() {
-        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(HELP))) }
     }
 
     private fun openRufin() {
@@ -121,9 +119,12 @@ private suspend fun check(app: App): Setup {
     }
 }
 
+/** A watch app from before 0.5.0 doesn't tell its version, and one that has not asked yet may be any. */
+private fun outdated(app: App): Boolean = app.store.watchVersion in 1 until app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode.toInt()
+
 private suspend fun findWatch(app: App): Watch = try {
     val ready = Wearable.getCapabilityClient(app).getCapability(Wire.WATCH_CAPABILITY, CapabilityClient.FILTER_ALL).await().nodes.firstOrNull()
-    if (ready != null) Watch.Ready(ready.displayName)
+    if (ready != null) Watch.Ready(ready.displayName, outdated(app))
     else Wearable.getNodeClient(app).connectedNodes.await().firstOrNull()?.let { Watch.WithoutApp(it.displayName) } ?: Watch.None
 } catch (failure: Exception) {
     if (failure is CancellationException) throw failure
@@ -132,7 +133,7 @@ private suspend fun findWatch(app: App): Watch = try {
 }
 
 @Composable
-private fun Screen(app: App, openRufin: () -> Unit, openHelp: () -> Unit) {
+private fun Screen(app: App, openRufin: () -> Unit) {
     var setup by remember { mutableStateOf<Setup>(Setup.Checking) }
     var watch by remember { mutableStateOf<Watch>(Watch.Checking) }
     var port by rememberSaveable { mutableStateOf(app.store.port.toString()) }
@@ -155,11 +156,12 @@ private fun Screen(app: App, openRufin: () -> Unit, openHelp: () -> Unit) {
     SetupScreen(setup, watch, port, { typed ->
         port = typed.filter(Char::isDigit).take(5)
         port.toIntOrNull()?.takeIf { it in 1..65535 }?.let { app.store.port = it; round++ }
-    }, openRufin, openHelp)
+    }, openRufin, app.installer.progress.collectAsState().value, app.installer::start)
 }
 
 @Composable
-fun SetupScreen(setup: Setup, watch: Watch, port: String, onPort: (String) -> Unit, openRufin: () -> Unit, openHelp: () -> Unit) {
+fun SetupScreen(setup: Setup, watch: Watch, port: String, onPort: (String) -> Unit, openRufin: () -> Unit,
+    install: Install = Install.Idle, onInstall: (code: String, address: String) -> Unit = { _, _ -> }) {
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -185,10 +187,43 @@ fun SetupScreen(setup: Setup, watch: Watch, port: String, onPort: (String) -> Un
             when (watch) {
                 Watch.Checking -> Step("Looking for your watch…", "")
                 is Watch.Ready -> Step("Watch ready", "Open Rufin Wear on ${watch.name}.")
-                is Watch.WithoutApp -> Step("Rufin Wear isn't on your watch yet", "${watch.name} is connected. You can install the watch app from this phone with Wear Installer 2, or from a computer. " +
-                    "This changes by itself once the app is there.") { Button(openHelp) { Text("How to install it") } }
+                is Watch.WithoutApp -> Step("Rufin Wear isn't on your watch yet", "${watch.name} is connected. Install the watch app below. This changes by itself once the app is there.")
                 Watch.None -> Step("No watch connected", "Check that your Wear OS watch is on, nearby and paired with this phone.")
             }
+            if (watch !is Watch.Checking) InstallStep(watch, install, onInstall)
+        }
+    }
+}
+
+/** Puts the watch app on the watch. Open where it is needed, and one tap away otherwise. */
+@Composable
+private fun InstallStep(watch: Watch, install: Install, start: (code: String, address: String) -> Unit) {
+    val needed = watch is Watch.WithoutApp || (watch as? Watch.Ready)?.outdated == true
+    var opened by rememberSaveable { mutableStateOf(false) }
+    var code by rememberSaveable { mutableStateOf("") }
+    var address by rememberSaveable { mutableStateOf("") }
+    val updates = watch is Watch.Ready
+    if (!needed && !opened && install == Install.Idle) {
+        TextButton({ opened = true }) { Text(if (updates) "Reinstall or update the watch app" else "Install the watch app") }
+        return
+    }
+    // A code works once, and the port next to it is only for pairing.
+    LaunchedEffect(install) { if (install == Install.Paired || install == Install.Done) { code = ""; address = "" } }
+    val working = install is Install.Working
+    Step(if (updates) "Update the watch app" else "Install the watch app", "Your phone and watch need to be on the same Wi-Fi.\n\n" +
+        "1. On the watch, open Settings, Developer options, and turn on Wireless debugging. If there are no Developer options, open Settings, About watch, Versions, and tap Build number seven times.\n\n" +
+        "2. In Wireless debugging, tap Pair new device and enter the code it shows here. If you did this before, leave the code empty.") {
+        OutlinedTextField(code, { typed -> code = typed.filter(Char::isDigit).take(6) }, Modifier.fillMaxWidth(), enabled = !working, label = { Text("Pairing code") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+        OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), enabled = !working, label = { Text("IP address and port") }, singleLine = true,
+            supportingText = { Text("Only needed if your watch isn't found.") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+        Button({ start(code, address) }, enabled = !working && (code.isEmpty() || code.length == 6)) { Text(if (updates) "Update" else "Install") }
+        when (install) {
+            Install.Idle -> Unit
+            is Install.Working -> Text(install.step, style = MaterialTheme.typography.bodyMedium)
+            is Install.Failed -> Text(install.reason, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            Install.Paired -> Text("Your watch is paired. Now go back one screen on the watch and type the IP address and port you see there.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+            Install.Done -> Text("Done. Open Rufin Wear on your watch. You can turn Wireless debugging off again.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -215,6 +250,5 @@ private fun Step(title: String, text: String, action: @Composable () -> Unit = {
     }
 }
 
-private const val HELP = "https://freepoc.org/wear-installer-2-help-page/"
 private val Light = lightColorScheme(primary = Color(0xFF7A3E6B), onPrimary = Color.White)
 private val Dark = darkColorScheme(primary = Color(0xFFF6D9A8), onPrimary = Color(0xFF3A2440))

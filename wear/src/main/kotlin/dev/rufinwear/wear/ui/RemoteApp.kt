@@ -80,10 +80,15 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
                 composable(HOME) {
                     Home(model, remote, cover.value, seed.value, dimmed.value, pager, PlayerActions(
                         queue = { go(QUEUE) },
+                        lyrics = { go(LYRICS) },
                         devices = { go(DEVICES) },
                         more = { go(MORE) },
                         // Rufin Connect doesn't tell another device's queue.
-                        up = { go(if (model.settings.swipeUp == SwipeUp.Queue && remote.peer == null) QUEUE else MORE) },
+                        up = { go(when (model.settings.swipeUp) {
+                            SwipeUp.Lyrics -> LYRICS
+                            SwipeUp.Queue -> if (remote.peer == null) QUEUE else MORE
+                            SwipeUp.Menu -> MORE
+                        }) },
                         library = { scope.launch { pager.animateScrollToPage(1) } },
                     ), ::browse)
                 }
@@ -91,9 +96,10 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
                     val playing = remote.state?.playback
                     RemoteTheme(seed.value) { QueueScreen(model, listOf(playing?.uri, playing?.queuePosition, playing?.queueTotal, playing?.queueRevision), ::toPlayer) }
                 }
+                composable(LYRICS) { RemoteTheme(seed.value) { LyricsScreen(model, remote, cover.value, dimmed.value) } }
                 composable(DEVICES) { RemoteTheme(seed.value) { DevicesScreen(model, remote, ::toPlayer) } }
                 composable(MORE) {
-                    RemoteTheme(seed.value) { MoreScreen(model, remote, { go(QUEUE) }, { go(SETTINGS) }, ::toPlayer) }
+                    RemoteTheme(seed.value) { MoreScreen(model, remote, { go(QUEUE) }, { go(LYRICS) }, { go(SETTINGS) }, ::toPlayer) }
                 }
                 composable(SETTINGS) { RemoteTheme(seed.value) { SettingsScreen(model.settings) } }
                 composable("$BROWSE/{page}/{title}/{query}") { entry ->
@@ -147,6 +153,7 @@ private fun Notice(model: RemoteModel) {
 
 private const val HOME = "home"
 private const val QUEUE = "queue"
+private const val LYRICS = "lyrics"
 private const val DEVICES = "devices"
 private const val MORE = "more"
 private const val SETTINGS = "settings"

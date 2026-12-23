@@ -62,6 +62,8 @@ internal fun peers(json: JsonObject): List<Peer> {
             title = session?.text("title").orEmpty(),
             artist = track?.obj("metadata")?.text("artist").orEmpty(),
             art = artUri(track?.text("media_uri")),
+            uri = track?.text("media_uri"),
+            durationMs = track?.obj("metadata")?.long("duration_millis") ?: 0,
         )
     }
 }

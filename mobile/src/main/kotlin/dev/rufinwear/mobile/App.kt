@@ -36,6 +36,7 @@ class App : Application() {
     val store by lazy { Preferences(this) }
     val client by lazy { RufinClient(store) }
     val host by lazy { AndroidHost(this) }
+    val installer by lazy { WatchInstaller(this, scope) }
     val relay by lazy { Relay(client, host, scope) }
 }
 
@@ -49,6 +50,11 @@ class Preferences(context: Context) : SignInStore {
     var port: Int
         get() = file.getInt("port", 1717)
         set(value) = file.edit { putInt("port", value) }
+
+    /** The version of the watch app that asked last; zero before one that tells it did. */
+    var watchVersion: Int
+        get() = file.getInt("watch-version", 0)
+        set(value) { if (value != watchVersion) file.edit { putInt("watch-version", value) } }
     override val address get() = "http://127.0.0.1:$port"
 }
 

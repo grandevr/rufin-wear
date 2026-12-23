@@ -32,8 +32,8 @@ object Wire {
 
 @Serializable
 sealed interface Request {
-    /** The state, once it differs from [since] or [waitMs] passed. */
-    @Serializable data class Watch(val since: Long = 0, val waitMs: Long = 0) : Request
+    /** The state, once it differs from [since] or [waitMs] passed. [version] is the watch app's. */
+    @Serializable data class Watch(val since: Long = 0, val waitMs: Long = 0, val version: Int = 0) : Request
 
     /** Does [command] on the paired device [peer], or on the phone without one. */
     @Serializable data class Do(val command: Command, val peer: String? = null) : Request
@@ -53,6 +53,12 @@ sealed interface Request {
     /** Where the phone's music can play. Answers [Reply.Outputs]. */
     @Serializable data object Outputs : Request
     @Serializable data class SetOutput(val output: Output) : Request
+
+    /** Plays [what] on [output], with the phone in charge. The phone's music stays on that output until it is changed. */
+    @Serializable data class PlayOn(val what: Playable, val output: Output, val shuffle: Boolean = false) : Request
+
+    /** The lyrics of what plays on the paired device [peer], or on the phone without one. Answers [Reply.Lyrics]. */
+    @Serializable data class Lyrics(val peer: String? = null) : Request
 }
 
 @Serializable enum class Mode { Replace, Next, Append }
@@ -162,6 +168,8 @@ data class Peer(
     val title: String = "",
     val artist: String = "",
     val art: String? = null,
+    val uri: String? = null,
+    val durationMs: Long = 0,
 ) {
     val hasSession get() = title.isNotEmpty()
 }
@@ -179,6 +187,22 @@ data class State(
 
 @Serializable
 data class Output(val kind: String, val id: String? = null, val name: String, val protocol: String? = null, val selected: Boolean = false)
+
+/** A line of lyrics, with the moment it starts when the lyrics are timed. */
+@Serializable
+data class LyricLine(
+    val text: String,
+    val startMs: Long? = null,
+    /** The line in pieces that are sung one after another, when Rufin has word timings and is set to show them. */
+    val words: List<LyricWord> = emptyList(),
+    /** How the line is pronounced, in Latin letters. */
+    val reading: String = "",
+    val translation: String = "",
+)
+
+@Serializable data class LyricWord(val text: String, val startMs: Long)
+
+@Serializable enum class LyricsState { Found, None, Instrumental, Loading }
 
 @Serializable
 enum class Problem {
@@ -200,5 +224,8 @@ sealed interface Reply {
     @Serializable class Image(@ByteString val bytes: ByteArray) : Reply
     @Serializable data class Outputs(val outputs: List<Output>) : Reply
     @Serializable data object Done : Reply
+
+    /** [uri] is the track the lyrics belong to, and [credit] says who gave them. */
+    @Serializable data class Lyrics(val state: LyricsState, val lines: List<LyricLine> = emptyList(), val uri: String? = null, val credit: String = "") : Reply
     @Serializable data class Failed(val problem: Problem, val message: String = "") : Reply
 }

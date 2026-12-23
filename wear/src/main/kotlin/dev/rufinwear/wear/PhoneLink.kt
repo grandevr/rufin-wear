@@ -54,8 +54,12 @@ class WearLink(private val context: Context) : PhoneLink {
         (nodes.firstOrNull { it.isNearby } ?: nodes.firstOrNull())?.id ?: throw TroubleException(Trouble.NoPhone)
     }.also { phone = it }
 
+    /** The phone tells by it when this app is older than the one it carries. */
+    private val version by lazy { (context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode % 100_000).toInt() }
+
     override suspend fun ask(request: Request): Reply = try {
-        withTimeout(TIMEOUT) { Wire.reply(messages.sendRequest(phone(), Wire.PATH, Wire.encode(request)).await()) }
+        val told = if (request is Request.Watch) request.copy(version = version) else request
+        withTimeout(TIMEOUT) { Wire.reply(messages.sendRequest(phone(), Wire.PATH, Wire.encode(told)).await()) }
     } catch (_: TimeoutCancellationException) {
         phone = null
         throw TroubleException(Trouble.NoAnswer)

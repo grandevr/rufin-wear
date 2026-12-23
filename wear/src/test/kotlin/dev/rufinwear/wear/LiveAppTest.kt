@@ -105,7 +105,7 @@ class LiveAppTest(private val size: Int) {
 
     private fun show(link: PhoneLink, ambient: Boolean = false): RemoteModel {
         RuntimeEnvironment.setQualifiers("w${size}dp-h${size}dp-small-notlong-round-watch-xhdpi")
-        val model = RemoteModel(link, Settings(RuntimeEnvironment.getApplication()))
+        val model = RemoteModel(link, Settings(RuntimeEnvironment.getApplication()), Pins(RuntimeEnvironment.getApplication()))
         scope.launch { model.follow(MutableStateFlow(ambient)) }
         ui.setContent { RemoteApp(model, ambient) }
         return model
@@ -307,6 +307,17 @@ class LiveAppTest(private val size: Int) {
         assertEquals("blank until its cover comes", Color.BLACK, colors().second)
         open.value = true
         assertNotEquals("its cover", Color.BLACK, colors().second)
+    }
+
+    @Test fun `lyrics follow what the phone plays`() {
+        val phone = rufin("RUFIN_LIVE"); phone.start("Harbour Lights"); phone.until("plays") { it.title == "Slow Tide" }
+        show(DirectLink(phone)); press("Lyrics"); await("Line 1 of the slow tide"); await("Line 2 of the slow tide")
+        scrollTo("Line 4 of the slow tide"); ui.onAllNodes(hasText("Line 4 of the slow tide")).onFirst().performClick()
+        phone.until("it went to that line") { it.positionMs in 19_500..25_000 }
+        shot("lyrics-live")
+        val line = ui.onAllNodes(hasText("Line 4 of the slow tide")).onFirst().fetchSemanticsNode().boundsInRoot
+        val middle = ui.onAllNodes(isRoot()).onFirst().fetchSemanticsNode().size.height / 2f
+        assertTrue("${line.center.y} is not in the middle, $middle", Math.abs(line.center.y - middle) < 80)
     }
 
     @Test fun `seeks on the ring`() {

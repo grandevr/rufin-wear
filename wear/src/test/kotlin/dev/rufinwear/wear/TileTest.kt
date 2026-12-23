@@ -11,7 +11,12 @@ import androidx.wear.protolayout.DeviceParametersBuilders.SCREEN_SHAPE_ROUND
 import androidx.wear.protolayout.LayoutElementBuilders.Layout
 import androidx.wear.protolayout.expression.VersionBuilders.VersionInfo
 import androidx.wear.tiles.renderer.TileRenderer
+import dev.rufinwear.protocol.Node
+import dev.rufinwear.protocol.Playable
 import dev.rufinwear.protocol.Playback
+import dev.rufinwear.protocol.Reply
+import dev.rufinwear.protocol.Request
+import dev.rufinwear.protocol.Row
 import dev.rufinwear.protocol.Status
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -34,10 +39,12 @@ class TileTest {
         .setScreenShape(SCREEN_SHAPE_ROUND)
         .setRendererSchemaVersion(VersionInfo.Builder().setMajor(1).setMinor(500).build()).build()
 
-    private fun render(name: String, playback: Playback?): View {
+    private fun render(name: String, playback: Playback?) = render(name, service.layout(device, playback), service.resources())
+
+    private fun render(name: String, layout: androidx.wear.protolayout.LayoutElementBuilders.LayoutElement, resources: androidx.wear.protolayout.ResourceBuilders.Resources): View {
         val parent = FrameLayout(ApplicationProvider.getApplicationContext())
         val renderer = TileRenderer(ApplicationProvider.getApplicationContext(), { it.run() }, { })
-        val inflated = renderer.inflateAsync(Layout.fromLayoutElement(service.layout(device, playback)), service.resources(), parent)
+        val inflated = renderer.inflateAsync(Layout.fromLayoutElement(layout), resources, parent)
         while (!inflated.isDone) shadowOf(android.os.Looper.getMainLooper()).idleFor(50, TimeUnit.MILLISECONDS)
         val view = inflated.get()
         shadowOf(android.os.Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
@@ -71,5 +78,27 @@ class TileTest {
     @Test fun `it shows what plays, and says when the phone is away`() {
         assertTrue(render("tile", Playback(Status.Playing, "Lantern Row", "Nadia Oyelaran")).height > 0)
         assertTrue(render("tile-away", null).height > 0)
+    }
+
+    @Test fun `the favorites tile shows what is pinned and plays it with one tap`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val tile = Robolectric.buildService(FavoritesTile::class.java).create().get()
+        val pins = Pins(context)
+        render("favorites-empty", tile.layout(device, pins), tile.resources(pins))
+        fun cover(color: Int) = java.io.ByteArrayOutputStream().also { Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+        for ((index, title) in listOf("Harbour Lights", "Evening walk", "Rooms Without Doors", "Zimní zahrada", "One too many").withIndex()) {
+            pins.add(Row("$index", title, open = Node.Album(index.toLong()), play = Playable.Page(Node.Album(index.toLong()))), if (index == 1) null else cover(android.graphics.Color.HSVToColor(floatArrayOf(index * 80f, 0.6f, 0.7f))))
+            if (index < Pins.MOST) render("favorites-${index + 1}", tile.layout(device, pins, "Playing".takeIf { index == 2 }), tile.resources(pins))
+        }
+        val rows = Pins(context).rows
+        assertEquals(Pins.MOST, rows.size)
+        val asked = mutableListOf<Request>()
+        val link = object : PhoneLink {
+            override suspend fun ask(request: Request): Reply { asked += request; return Reply.Done }
+            override suspend fun openOnPhone() = Unit
+        }
+        assertEquals(null, tile.start(link, rows, "")); assertEquals(null, tile.start(link, rows, "gone")); assertTrue(asked.isEmpty())
+        assertEquals("Playing", tile.start(link, rows, tile.run { rows[1].id }))
+        assertEquals(listOf<Request>(Request.Play(Playable.Page(Node.Album(1)))), asked)
     }
 }

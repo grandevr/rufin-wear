@@ -4,40 +4,47 @@
 
 Control [Rufin](https://github.com/rufin-app/rufin) from your Wear OS watch.
 
-![The player, the library, an album, and another device being controlled](docs/screens.png)
+![The player, the lyrics, an album, and another device being controlled](docs/screens.png)
 
 - Play, pause, skip and change the volume with the crown
+- Follow the lyrics, line by line or word by word
 - Browse your playlists and library, or search, and play what you pick on your phone
 - Control the other devices in your Rufin Connect profile, or move their music to your phone
 - Open the queue, mark favorites, and set shuffle, repeat or a sleep timer
-- Add a tile for quick access from the watch face
+- Start your favorite albums and playlists with one tap from a tile
+- Add a tile with the playback buttons next to your watch face
 
 ## Set up
 
 You need Rufin on your Android phone and a watch with Wear OS 3 or later.
 
-1. Install the phone app on your phone and the watch app on your watch. Use the same version of both.
-   You can put the watch app on your watch straight from your phone with [Wear Installer 2](https://freepoc.org/wear-installer-2-help-page/) (choose **Custom APK**), or from a computer with `adb install`.
+1. Get both apps from the [latest release](https://github.com/grandevr/rufin-wear/releases/latest) and install the phone app.
 2. In Rufin, open the **Controller** page and turn on **Enable Controller**.
 3. Open Rufin Wear on your phone. It shows a six-digit code.
 4. In Rufin, choose **Approve** next to **Quick Connect** and enter the code.
+5. Back in Rufin Wear, install the watch app: turn on **Wireless debugging** on your watch, tap **Pair new device** there, and enter the code it shows. The app walks you through it.
 
-Then open Rufin Wear on your watch.
+Then open Rufin Wear on your watch. Later updates of the watch app work the same way, usually without a code.
+
+You can also install the watch app with [Wear Installer 2](https://freepoc.org/wear-installer-2-help-page/) or `adb install`. Use the same version on both.
 
 ## Tips
 
 - Swipe left from the player to reach your library.
 - Drag along the ring around the play button to move through the song.
+- Tap the lyrics button on the player to sing along. Tap a line to jump to it.
 - Swipe up from the player for volume, shuffle and more.
 - Hold the next or previous button to skip 20 seconds.
-- Open **More**, then **Settings**, to make the swipe up open the queue instead, or to change how far holding a button skips.
-- Hold a song, album or playlist to play it next or add it to the queue.
+- Open **More**, then **Settings**, to make the swipe up open the queue or the lyrics instead, to let the screen turn off during lyrics, or to change how far holding a button skips.
+- Hold a song, album or playlist to play it next, add it to the queue, or play it on another device.
+- Hold an album or playlist and choose **Pin to tile** to put it on the **Rufin favorites** tile. It holds four.
 - Tap the devices button to choose what you control.
 
 ## Good to know
 
 - Music plays on your phone or your other devices, not on the watch. Keep your phone nearby.
-- Music you pick from the library always plays on your phone.
+- Music you pick from the library plays wherever your phone's music plays, which is the phone itself unless you choose another device. After **Play on…**, your phone stays with that device until you choose another under **Devices**.
+- Lyrics come from Rufin. For music another device plays on its own, they are looked up on [LRCLIB](https://lrclib.net), unless you turned off online lyrics or use private mode in Rufin. Tap the line you hear and they follow along.
 
 ## Why is there no progress bar for my other devices?
 

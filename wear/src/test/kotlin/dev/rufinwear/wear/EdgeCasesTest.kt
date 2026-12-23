@@ -69,7 +69,7 @@ class EdgeCasesTest {
     }
 
     private fun show(phone: Phone): RemoteModel {
-        val model = RemoteModel(phone, Settings(RuntimeEnvironment.getApplication()))
+        val model = RemoteModel(phone, Settings(RuntimeEnvironment.getApplication()), Pins(RuntimeEnvironment.getApplication()))
         scope.launch { model.follow(ambient) }
         ui.setContent { RemoteApp(model, false) }
         await("Song")

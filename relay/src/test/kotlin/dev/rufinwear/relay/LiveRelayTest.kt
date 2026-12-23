@@ -1,6 +1,7 @@
 package dev.rufinwear.relay
 
 import dev.rufinwear.protocol.Command
+import dev.rufinwear.protocol.LyricsState
 import dev.rufinwear.protocol.Mode
 import dev.rufinwear.protocol.Node
 import dev.rufinwear.protocol.Peer
@@ -23,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -179,7 +181,7 @@ class LiveRelayTest {
         assertEquals(Reply.Done, other.handle(Request.Play(album.play!!)))
         fun State.peer(): Peer = peers.single()
         until("they found each other") { it.peers.any(Peer::reachable) }
-        val peer = until("the watch sees it play") { it.peer().playing && it.peer().title == "Hallway" }.peer()
+        val peer = until("the watch sees it play") { it.peer().playing && it.peer().title == "Hallway" && it.peer().artist.isNotEmpty() }.peer()
         assertTrue(peer.reachable); assertEquals("Desktop", peer.name); assertEquals("The Paper Kites Club", peer.artist)
         done(Request.Do(Command.PlayPause, peer.id)); untilThere("paused") { it.status == Status.Paused }
         until("the watch sees the pause") { !it.peer().playing }
@@ -214,6 +216,38 @@ class LiveRelayTest {
         untilPlaying("its queue plays here") { it.title.startsWith("A Very Long") && it.status == Status.Playing && it.queueTotal == 3 }
         untilThere("it paused") { it.status == Status.Paused }
         other.close(); scope.cancel()
+    }
+
+    @Test fun `lyrics come with the times of their lines and words`() = live {
+        val tracks = rows(rows(Node.Albums).first { it.title == "Harbour Lights" }.open!!)
+        suspend fun lyrics(title: String): Reply.Lyrics {
+            done(Request.Play(tracks.first { it.title == title }.play!!)); val playing = untilPlaying(title) { it.title == title }
+            withTimeout(15.seconds) { while (true) { val read = ask(Request.Lyrics()) as Reply.Lyrics; if (read.state != LyricsState.Loading && read.uri == playing.uri) return@withTimeout read; delay(200) } }
+            return ask(Request.Lyrics()) as Reply.Lyrics
+        }
+        val lines = lyrics("Slow Tide").lines
+        assertEquals("Line 1 of the slow tide" to 5_000L, lines.first().run { text to startMs }); assertEquals(34, lines.count { it.text.isNotEmpty() })
+        client.post("/api/preferences", buildJsonObject { put("operation", "set"); put("path", "/karaoke_mode"); put("value", true) })
+        val words = lyrics("Lantern Row").lines.first()
+        assertEquals("Walk down Lantern Row", words.text); assertEquals(listOf(2_000L, 3_000L, 4_000L, 5_000L), words.words.map { it.startMs })
+        assertEquals("Walk down Lantern Row", words.words.joinToString("") { it.text }.trim())
+        assertEquals(listOf("Salt and copper", "no times here"), lyrics("Salt & Copper").lines.map { it.text }.filter { it.isNotEmpty() })
+        assertEquals(LyricsState.None, lyrics("Night Ferry").state)
+    }
+
+    @Test fun `an album plays on another device when asked, and plain picks stay as they were`() = live {
+        assumeTrue("This Rufin offers no outputs", state().outputs)
+        val outputs = (ask(Request.Outputs) as Reply.Outputs).outputs
+        val here = outputs.first { it.kind == "local" }; done(Request.SetOutput(here))
+        val album = rows(Node.Albums).first { it.title == "Rooms Without Doors" }.play!!
+        done(Request.Play(album)); untilPlaying("it plays here") { it.castingTo == null && it.title == "Hallway" && it.status == Status.Playing }
+        val other = rows(Node.Albums).first { it.title == "Harbour Lights" }.play!!
+        done(Request.PlayOn(other, outputs.first { it.name == "Desktop" }))
+        try {
+            untilPlaying("it plays there") { it.castingTo == "Desktop" && it.title == "Slow Tide" && it.status == Status.Playing }
+            assertEquals(LyricsState.Found, (ask(Request.Lyrics()) as Reply.Lyrics).state)
+            done(Request.PlayOn(album, here)); untilPlaying("and here again") { it.castingTo == null && it.title == "Hallway" && it.status == Status.Playing }
+        } finally { done(Request.SetOutput(here)) }
     }
 
     /** Rufin 0.22.0 has no outputs to choose from. */

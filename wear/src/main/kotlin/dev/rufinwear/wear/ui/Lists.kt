@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -69,12 +70,14 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import androidx.wear.input.RemoteInputIntentHelper
 import dev.rufinwear.protocol.Mode
 import dev.rufinwear.protocol.Node
+import dev.rufinwear.protocol.Output
 import dev.rufinwear.protocol.Playable
 import dev.rufinwear.protocol.Reply
 import dev.rufinwear.protocol.Request
 import dev.rufinwear.protocol.Row
 import dev.rufinwear.wear.RemoteModel
 import dev.rufinwear.wear.Trouble
+import dev.rufinwear.wear.line
 import dev.rufinwear.wear.trouble
 import kotlinx.coroutines.CancellationException
 
@@ -235,12 +238,38 @@ fun BrowseScreen(model: RemoteModel, shelf: Shelf, node: Node, title: String, st
                 textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    chosen?.let { row -> PlayOptions(row, { chosen = null }, ::play) }
+    var elsewhere by remember { mutableStateOf<Row?>(null) }
+    chosen?.let { row -> PlayOptions(row, { chosen = null }, ::play, { elsewhere = row }.takeIf { model.now.value.state?.outputs == true },
+        if (row.open == null || row.play == null) null else if (model.pins.holds(row)) "Remove from tile" else "Pin to tile") { model.pin(row) } }
+    elsewhere?.let { row -> PlayOn(model, row, { elsewhere = null }, played) }
+}
+
+/** Asks where to play [row], among the places the phone can play to. */
+@Composable
+private fun PlayOn(model: RemoteModel, row: Row, dismiss: () -> Unit, played: () -> Unit) {
+    val what = row.play ?: return
+    var trouble by remember { mutableStateOf<Trouble?>(null) }
+    val outputs by produceState<List<Output>?>(null) {
+        value = try { model.outputs() } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            trouble = failure.trouble(); emptyList()
+        }
+    }
+    AlertDialog(true, dismiss, title = { Text("Play on") }, text = trouble?.let { { Text(it.line(), textAlign = TextAlign.Center) } }) {
+        val found = outputs
+        if (found == null) item { CircularProgressIndicator(Modifier.size(28.dp)) }
+        else items(found.size) { index ->
+            val output = found[index]
+            val pick = { dismiss(); model.playOn(what, output, false); played() }
+            if (output.selected) Button(pick, Modifier.fillMaxWidth(), icon = { OutputIcon(output) }) { Text(output.name, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            else FilledTonalButton(pick, Modifier.fillMaxWidth(), icon = { OutputIcon(output) }) { Text(output.name, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        }
+    }
 }
 
 /** What a long press on a row offers. */
 @Composable
-private fun PlayOptions(row: Row, dismiss: () -> Unit, play: (Playable, Mode, Boolean) -> Unit) {
+private fun PlayOptions(row: Row, dismiss: () -> Unit, play: (Playable, Mode, Boolean) -> Unit, elsewhere: (() -> Unit)?, pin: String?, onPin: () -> Unit) {
     val what = row.uri?.let(Playable::Track) ?: row.play ?: return
     fun pick(mode: Mode, shuffle: Boolean = false) { dismiss(); play(if (mode == Mode.Replace) row.play ?: what else what, mode, shuffle) }
     AlertDialog(true, dismiss, title = { Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis) }) {
@@ -248,6 +277,8 @@ private fun PlayOptions(row: Row, dismiss: () -> Unit, play: (Playable, Mode, Bo
         if (row.open != null) item { FilledTonalButton({ pick(Mode.Replace, true) }, Modifier.fillMaxWidth()) { Text("Shuffle") } }
         item { FilledTonalButton({ pick(Mode.Next) }, Modifier.fillMaxWidth()) { Text("Play next") } }
         item { FilledTonalButton({ pick(Mode.Append) }, Modifier.fillMaxWidth()) { Text("Add to queue") } }
+        if (elsewhere != null && row.play != null) item { FilledTonalButton({ dismiss(); elsewhere() }, Modifier.fillMaxWidth()) { Text("Play on…") } }
+        if (pin != null) item { FilledTonalButton({ dismiss(); onPin() }, Modifier.fillMaxWidth()) { Text(pin) } }
     }
 }
 

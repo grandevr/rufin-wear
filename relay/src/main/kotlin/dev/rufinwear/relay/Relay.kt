@@ -47,6 +47,7 @@ interface Host {
 
 /** Answers the watch's requests from Rufin's API. */
 class Relay(private val client: RufinClient, private val host: Host, scope: CoroutineScope) {
+    private val lyrics = Lyrics(client)
     private val tracker = StateTracker(client, host, scope)
     private val peers = Mutex()
     private val seek = PeerSeek(client, tracker) { peer, command, millis ->
@@ -69,6 +70,8 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
             is Request.TakeOver -> done { peers.withLock { takeOver(request.peer) } }
             Request.Outputs -> Reply.Outputs(outputs(client.get("/api/outputs", "discover" to true)))
             is Request.SetOutput -> done { client.post("/api/outputs", choice(request.output)); tracker.outputChanged() }
+            is Request.PlayOn -> done { peers.withLock { playOn(request) } }
+            is Request.Lyrics -> request.peer?.let { lyrics.there(it) } ?: lyrics.here()
         }
     } catch (failure: Throwable) {
         failure.rethrowCancellation()
@@ -128,6 +131,7 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
                 is Command.Volume -> { put("command", "volume"); put("value", command.value.coerceIn(0f, 1f)) }
                 is Command.Shuffle -> { put("command", "shuffle"); put("enabled", command.on) }
                 is Command.AutoDj -> { put("command", "auto_dj"); put("enabled", command.on) }
+                is Command.SeekTo -> { put("command", "seek"); put("millis", command.ms) }
                 else -> throw IllegalArgumentException("Another device can't do that from here")
             }
         })
@@ -155,6 +159,20 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
         }
         if (playing) playback("play")
         tracker.outputChanged()
+    }
+
+    /** Moves the phone's sound first, so the music starts there and is not heard here. */
+    private suspend fun playOn(request: Request.PlayOn) {
+        val playing = tracker.playing
+        if (playing) playback("pause")
+        try {
+            client.post("/api/outputs", choice(request.output))
+        } catch (failure: Throwable) {
+            if (playing) withContext(NonCancellable) { playback("play") }
+            throw failure
+        }
+        tracker.outputChanged()
+        play(Request.Play(request.what, shuffle = request.shuffle))
     }
 
     private suspend fun browse(request: Request.Browse): Reply {

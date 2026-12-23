@@ -38,6 +38,12 @@ android {
     }
 }
 
+// The phone app carries the release build.
+val releaseApk = configurations.create("releaseApk") { isCanBeResolved = false }
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    artifacts.add(releaseApk.name, variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK))
+}
+
 dependencies {
     implementation(project(":protocol"))
     implementation(libs.coroutines.android)

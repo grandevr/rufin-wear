@@ -12,6 +12,7 @@ playWearable = "20.0.1"
 tiles = "1.6.2"
 protolayout = "1.4.2"
 robolectric = "4.18.1"
+kadb = "2.1.5"
 
 [libraries]
 coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -39,6 +40,9 @@ play-wearable = { module = "com.google.android.gms:play-services-wearable", vers
 tiles = { module = "androidx.wear.tiles:tiles", version.ref = "tiles" }
 tiles-renderer = { module = "androidx.wear.tiles:tiles-renderer", version.ref = "tiles" }
 protolayout-material3 = { module = "androidx.wear.protolayout:protolayout-material3", version.ref = "protolayout" }
+kadb = { module = "com.flyfishxu:kadb", version.ref = "kadb" }
+kadb-mdns = { module = "com.flyfishxu:kadb-mdns", version = "2.1.4" }
+conscrypt = { module = "org.conscrypt:conscrypt-android", version = "2.5.3" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 junit = { module = "junit:junit", version = "4.13.2" }
 

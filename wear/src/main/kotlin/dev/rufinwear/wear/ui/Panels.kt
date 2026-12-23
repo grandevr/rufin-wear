@@ -15,6 +15,8 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Forward30
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Remove
@@ -50,8 +52,6 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import dev.rufinwear.protocol.Output
 import dev.rufinwear.protocol.Peer
 import dev.rufinwear.protocol.Repeat
-import dev.rufinwear.protocol.Reply
-import dev.rufinwear.protocol.Request
 import dev.rufinwear.wear.Remote
 import dev.rufinwear.wear.RemoteModel
 import dev.rufinwear.wear.Settings
@@ -65,7 +65,7 @@ fun DevicesScreen(model: RemoteModel, remote: Remote, close: () -> Unit) {
     val state = remote.state
     var offline by remember { mutableStateOf<Peer?>(null) }
     val outputs by produceState(emptyList<Output>(), state?.outputs) {
-        if (state?.outputs == true) value = try { (model.ask(Request.Outputs) as Reply.Outputs).outputs } catch (failure: Exception) {
+        if (state?.outputs == true) value = try { model.outputs() } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             emptyList()
         }
@@ -96,7 +96,7 @@ fun DevicesScreen(model: RemoteModel, remote: Remote, close: () -> Unit) {
             outputs.forEach { output ->
                 item(key = "output ${output.kind} ${output.id}") {
                     ListRow(output.name, { model.choose(output); model.control(null); close() }, spec, selected = output.selected) {
-                        Icon(if (output.kind == "local") Icons.Rounded.PhoneAndroid else Icons.Rounded.Cast, null, Modifier.size(24.dp))
+                        OutputIcon(output)
                     }
                 }
             }
@@ -110,12 +110,15 @@ fun DevicesScreen(model: RemoteModel, remote: Remote, close: () -> Unit) {
 }
 
 @Composable
+internal fun OutputIcon(output: Output) = Icon(if (output.kind == "local") Icons.Rounded.PhoneAndroid else Icons.Rounded.Cast, null, Modifier.size(24.dp))
+
+@Composable
 private fun Note(text: String) = Text(text, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall,
     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
 
 /** Everything the player has no room for. */
 @Composable
-fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, settings: () -> Unit, close: () -> Unit) {
+fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: () -> Unit, settings: () -> Unit, close: () -> Unit) {
     val playback = remote.playback
     val peer = remote.peer
     ListScreen { spec ->
@@ -135,6 +138,7 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, settings: 
                 }
             }
             item { ListRow("Continue on phone", { model.continueHere(peer.id) }, spec, "Pauses ${peer.name}") { Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(24.dp)) } }
+            item { ListRow("Lyrics", lyrics, spec) { Icon(Icons.Rounded.Lyrics, null, Modifier.size(24.dp)) } }
             // Rufin Connect tells what a device plays, not its volume, order or queue.
             item { Note("${peer.name} doesn't report its volume. It starts low when you change it here.") }
             item { ListRow("Settings", settings, spec) { Icon(Icons.Rounded.Settings, null, Modifier.size(24.dp)) } }
@@ -159,6 +163,7 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, settings: 
                 FilledTonalIconButton({ model.seekBy(30_000) }) { Icon(Icons.Rounded.Forward30, "Forward 30 seconds") }
             }
         }
+        item { ListRow("Lyrics", lyrics, spec) { Icon(Icons.Rounded.Lyrics, null, Modifier.size(24.dp)) } }
         item { ListRow("Queue", queue, spec, if (playback.queueTotal == 0) "" else "${(playback.queuePosition ?: 0) + 1} of ${playback.queueTotal}") { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(24.dp)) } }
         item { ListRow("Auto DJ", { model.autoDj(!playback.autoDj) }, spec, if (playback.autoDj) "On" else "Off", selected = playback.autoDj) { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(24.dp)) } }
         item {
@@ -178,6 +183,15 @@ fun SettingsScreen(settings: Settings) = ListScreen { spec ->
     }
     item {
         ListRow("Queue", { settings.swipeUp = SwipeUp.Queue }, spec, selected = settings.swipeUp == SwipeUp.Queue) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(24.dp)) }
+    }
+    item {
+        ListRow("Lyrics", { settings.swipeUp = SwipeUp.Lyrics }, spec, selected = settings.swipeUp == SwipeUp.Lyrics) { Icon(Icons.Rounded.Lyrics, null, Modifier.size(24.dp)) }
+    }
+    item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("While lyrics play") } }
+    item {
+        ListRow("Keep screen on", { settings.lyricsAwake = !settings.lyricsAwake }, spec, if (settings.lyricsAwake) "On" else "Off", selected = settings.lyricsAwake) {
+            Icon(Icons.Rounded.LightMode, null, Modifier.size(24.dp))
+        }
     }
     item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("Hold next or previous") } }
     item {

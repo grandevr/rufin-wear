@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.rufinwear.protocol.Command
+import dev.rufinwear.protocol.LyricsState
 import dev.rufinwear.protocol.Mode
 import dev.rufinwear.protocol.Output
 import dev.rufinwear.protocol.Peer
@@ -15,6 +16,7 @@ import dev.rufinwear.protocol.Playable
 import dev.rufinwear.protocol.Playback
 import dev.rufinwear.protocol.Reply
 import dev.rufinwear.protocol.Request
+import dev.rufinwear.protocol.Row
 import dev.rufinwear.protocol.State
 import dev.rufinwear.protocol.Status
 import kotlinx.coroutines.CancellationException
@@ -41,6 +43,8 @@ data class Remote(
     val at: Long = 0,
     /** The volume last set for a paired device. Rufin Connect doesn't say what it is before that. */
     val peerVolume: Map<String, Float> = emptyMap(),
+    /** Where the song of a paired device is, once the person tapped the line of its lyrics that is sung. */
+    val place: Place? = null,
 ) {
     val peer: Peer? get() = target?.let { id -> state?.peers?.firstOrNull { it.id == id } }
 
@@ -50,12 +54,35 @@ data class Remote(
             it.title, it.artist, art = it.art, volume = peerVolume[it.id])
     } ?: state?.playback ?: Playback()
 
+    /** What plays, as far as its lyrics go; null when nothing does. */
+    val song: Song? get() = playback.title.takeIf { it.isNotEmpty() }?.let { Song(target.takeIf { peer != null }, if (peer != null) peer?.uri else playback.uri, it) }
+
+    val sings get() = playback.status == Status.Playing
+
+    /** Where the lyrics are; null for a paired device whose place in the song isn't known. */
+    fun lyricsPosition(now: Long): Long? = if (peer == null) position(now) else place?.takeIf { it.song == song }?.at(now)
+
+    /** Keeps [place] true: it stands while that device pauses, and is gone with its song. */
+    fun placed(now: Long): Remote = when {
+        place == null || peer == null -> this
+        place.song != song -> copy(place = null)
+        place.runs != sings -> copy(place = Place(place.song, place.at(now), now, sings))
+        else -> this
+    }
+
     fun position(now: Long): Long = playback.run {
         if (status != Status.Playing || durationMs <= 0) positionMs else (positionMs + now - at).coerceIn(0, durationMs)
     }
 }
 
-class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewModel() {
+data class Song(val peer: String?, val uri: String?, val title: String)
+
+/** [song] was at [ms] at the moment [since], and goes on from there when it [runs]. */
+data class Place(val song: Song, val ms: Long, val since: Long, val runs: Boolean) {
+    fun at(now: Long) = if (runs) ms + now - since else ms
+}
+
+class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins: Pins) : ViewModel() {
     private val remote = MutableStateFlow(Remote())
     val now: StateFlow<Remote> = remote.asStateFlow()
 
@@ -88,7 +115,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
             val turned = it.state?.playback?.volume?.takeIf { clock() - turnedAt < VOLUME_SETTLES }
             val state = if (turned == null || told.playback.volume == null) told else told.copy(playback = told.playback.copy(volume = turned))
             // A device that left the profile can't be the one controlled.
-            it.copy(state = state, trouble = null, at = clock(), target = it.target?.takeIf { id -> state.peers.any { peer -> peer.id == id } })
+            it.copy(state = state, trouble = null, at = clock(), target = it.target?.takeIf { id -> state.peers.any { peer -> peer.id == id } }).placed(clock())
         }
     } catch (failure: Exception) {
         if (failure is CancellationException) throw failure
@@ -134,7 +161,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
     fun playPause() {
         val peer = remote.value.peer
         if (peer == null) return command(Command.PlayPause) { copy(status = if (status == Status.Playing) Status.Paused else Status.Playing) }
-        act({ it.copy(state = it.state?.copy(peers = it.state.peers.map { p -> if (p.id == peer.id) p.copy(playing = !p.playing) else p })) }) {
+        act({ it.copy(state = it.state?.copy(peers = it.state.peers.map { p -> if (p.id == peer.id) p.copy(playing = !p.playing) else p })).placed(clock()) }) {
             link.get(Request.Do(Command.PlayPause, peer.id))
         }
     }
@@ -149,12 +176,39 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
         command(Command.SeekTo(to)) { copy(positionMs = to) }
     }
 
+    /** Goes to the line of the lyrics that starts at [ms]. On a paired device that also tells where its song is. */
+    fun sing(ms: Long) {
+        val peer = remote.value.peer ?: return seekTo(ms)
+        fun here(it: Remote) = it.song?.let { song -> it.copy(place = Place(song, ms, clock(), it.sings)) } ?: it
+        act(::here) {
+            link.get(Request.Do(Command.SeekTo(ms), peer.id))
+            remote.update { if (it.peer?.id == peer.id) here(it) else it }
+        }
+    }
+
+    private val words = LruCache<Song, Reply.Lyrics>(12)
+    fun lyricsAtHand(song: Song): Reply.Lyrics? = words[song]
+
+    /** The lyrics of [song], which Rufin may still be looking for. */
+    suspend fun lyrics(song: Song): Reply.Lyrics {
+        repeat(LYRICS_TRIES) {
+            val lyrics = link.get(Request.Lyrics(song.peer)) as Reply.Lyrics
+            // Right after a change of song they can still be those of the one before.
+            if (lyrics.state != LyricsState.Loading && (song.uri == null || lyrics.uri == null || lyrics.uri == song.uri)) {
+                if (lyrics.state != LyricsState.None) words.put(song, lyrics)
+                return lyrics
+            }
+            delay(LYRICS_AGAIN)
+        }
+        return Reply.Lyrics(LyricsState.None)
+    }
+
     /** What a long press on the skip buttons does. Another device shows no progress, so a notice tells that it moved. */
     fun skip(forward: Boolean) {
         val seconds = settings.skipSeconds
         val ms = seconds * if (forward) 1_000L else -1_000L
         val peer = remote.value.peer ?: return seekBy(ms)
-        act(done = "${if (forward) "+" else "−"}$seconds seconds") { link.get(Request.Do(Command.SeekBy(ms), peer.id)) }
+        act({ it.copy(place = it.place?.run { copy(ms = (ms + seconds * if (forward) 1_000L else -1_000L).coerceAtLeast(0)) }) }, done = "${if (forward) "+" else "−"}$seconds seconds") { link.get(Request.Do(Command.SeekBy(ms), peer.id)) }
     }
     fun shuffle(on: Boolean) = command(Command.Shuffle(on)) { copy(shuffle = on) }
     fun repeat(mode: dev.rufinwear.protocol.Repeat) = command(Command.SetRepeat(mode)) { copy(repeat = mode) }
@@ -221,6 +275,24 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
 
     fun choose(output: Output) = act(done = "Plays on ${output.name}") { link.get(Request.SetOutput(output)) }
 
+    /** Puts [row] on the Favorites tile, or takes it off. */
+    fun pin(row: Row) {
+        if (pins.holds(row)) { pins.remove(row); notices.trySend("Removed from tile"); return }
+        if (pins.full) { notices.trySend("The tile holds ${Pins.MOST}. Remove one first."); return }
+        act(done = "Pinned. Add the Favorites tile to see it.") {
+            val cover = row.art?.let { (link.get(Request.Art(it, FavoritesTile.COVER)) as Reply.Image).bytes }
+            pins.add(row, cover)
+        }
+    }
+
+    suspend fun outputs(): List<Output> = (link.get(Request.Outputs) as Reply.Outputs).outputs
+
+    /** Plays [what] on [output], and from then on whatever the phone plays. */
+    fun playOn(what: Playable, output: Output, shuffle: Boolean) {
+        control(null)
+        act(done = "Plays on ${output.name}") { link.get(Request.PlayOn(what, output, shuffle)) }
+    }
+
     fun openOnPhone() = act(done = "Look at your phone") { link.openOnPhone() }
 
     suspend fun ask(request: Request): Reply = link.get(request)
@@ -262,6 +334,8 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings) : ViewMod
 
     private companion object {
         const val WAIT = 5_000L
+        const val LYRICS_TRIES = 12
+        const val LYRICS_AGAIN = 500L
         const val RETRY = 2_000L
         const val COVER_TRIES = 3
         /** The tracks before, now and after. */

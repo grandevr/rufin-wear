@@ -18,11 +18,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -76,7 +78,7 @@ import dev.rufinwear.wear.time
 import kotlinx.coroutines.delay
 
 /** Where the player's buttons lead. */
-class PlayerActions(val queue: () -> Unit, val devices: () -> Unit, val more: () -> Unit, val up: () -> Unit, val library: () -> Unit)
+class PlayerActions(val queue: () -> Unit, val lyrics: () -> Unit, val devices: () -> Unit, val more: () -> Unit, val up: () -> Unit, val library: () -> Unit)
 
 /**
  * What plays and its transport, in the three bands of the Wear media guidelines: what it is, the controls with the
@@ -145,12 +147,16 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
             val where = peer?.name ?: playback.castingTo
             if (where != null) Text("On $where", Modifier.padding(horizontal = 40.dp), style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(Modifier.alpha(if (ambient) 0f else 1f).padding(bottom = height * 0.055f), Arrangement.spacedBy(if (large) 2.dp else 0.dp)) {
-                val low = if (large) 10.dp else 0.dp
-                Way(Icons.Rounded.Devices, "Devices", Modifier.padding(bottom = low), peer != null || playback.castingTo != null, actions.devices)
-                if (peer != null) Way(Icons.Rounded.PhoneAndroid, "Continue on phone", Modifier.padding(top = low)) { model.continueHere(peer.id) }
-                else Way(Icons.AutoMirrored.Rounded.QueueMusic, "Queue", Modifier.padding(top = low), onClick = actions.queue)
-                Way(Icons.Rounded.MoreHoriz, "More", Modifier.padding(bottom = low), onClick = actions.more)
+            // Along the round edge, so four fit.
+            Row(Modifier.alpha(if (ambient) 0f else 1f).padding(bottom = height * 0.045f)) {
+                val way = if (large) 46.dp else 40.dp
+                val edge = Modifier.offset(y = if (large) (-16).dp else (-14).dp).size(way)
+                val middle = Modifier.size(way)
+                Way(Icons.Rounded.Devices, "Devices", edge, peer != null || playback.castingTo != null, actions.devices)
+                Way(Icons.Rounded.Lyrics, "Lyrics", middle, onClick = actions.lyrics)
+                if (peer != null) Way(Icons.Rounded.PhoneAndroid, "Continue on phone", middle) { model.continueHere(peer.id) }
+                else Way(Icons.AutoMirrored.Rounded.QueueMusic, "Queue", middle, onClick = actions.queue)
+                Way(Icons.Rounded.MoreHoriz, "More", edge, onClick = actions.more)
             }
         }
         AnimatedVisibility(volumeVisible && !ambient, enter = fadeIn(), exit = fadeOut()) { VolumeArc(playback.volume) }
@@ -158,8 +164,8 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
 }
 
 @Composable
-private fun Backdrop(cover: ImageBitmap) {
-    Image(cover, null, Modifier.fillMaxSize().alpha(0.62f), contentScale = ContentScale.Crop)
+internal fun Backdrop(cover: ImageBitmap, shade: Float = 0f) {
+    Image(cover, null, Modifier.fillMaxSize().alpha(0.62f * (1 - shade)), contentScale = ContentScale.Crop)
     // Dark at the top and the bottom, where the words are, whatever the cover looks like.
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
         0f to Color.Black.copy(alpha = 0.78f), 0.38f to Color.Black.copy(alpha = 0.60f), 0.62f to Color.Black.copy(alpha = 0.50f), 1f to Color.Black.copy(alpha = 0.85f))))
@@ -197,7 +203,7 @@ private fun Side(icon: ImageVector, label: String, size: Dp, ambient: Boolean, o
 
 @Composable
 private fun Way(icon: ImageVector, label: String, modifier: Modifier, active: Boolean = false, onClick: () -> Unit) =
-    IconButton(onClick, modifier.size(48.dp)) {
+    IconButton(onClick, modifier) {
         Icon(icon, label, Modifier.size(24.dp), tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
     }
 
