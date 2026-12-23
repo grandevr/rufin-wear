@@ -124,6 +124,13 @@ class RemoteModel(private val link: PhoneLink) : ViewModel() {
     fun next() = command(Command.Next)
     fun previous() = command(Command.Previous)
     fun seekBy(ms: Long) = command(Command.SeekBy(ms)) { copy(positionMs = (positionMs + ms).coerceIn(0, maxOf(0, durationMs))) }
+
+    /** What a long press on the skip buttons does. Another device shows no progress, so a notice tells that it moved. */
+    fun skip(forward: Boolean) {
+        val ms = if (forward) SKIP else -SKIP
+        val peer = remote.value.peer ?: return seekBy(ms)
+        act(done = if (forward) "+20 seconds" else "−20 seconds") { link.get(Request.Do(Command.SeekBy(ms), peer.id)) }
+    }
     fun shuffle(on: Boolean) = command(Command.Shuffle(on)) { copy(shuffle = on) }
     fun repeat(mode: dev.rufinwear.protocol.Repeat) = command(Command.SetRepeat(mode)) { copy(repeat = mode) }
     fun autoDj(on: Boolean) = command(Command.AutoDj(on)) { copy(autoDj = on) }
@@ -204,6 +211,7 @@ class RemoteModel(private val link: PhoneLink) : ViewModel() {
         const val VOLUME_PAUSE = 90L
 
         /** Where the volume of a device that has not said its own starts: low, so nobody is startled. */
+        const val SKIP = 20_000L
         const val PEER_START = 0.2f
     }
 }

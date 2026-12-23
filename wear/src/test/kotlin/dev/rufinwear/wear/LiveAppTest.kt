@@ -51,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -126,6 +127,7 @@ class LiveAppTest(private val size: Int) {
     private fun await(text: String) = await(hasText(text, substring = true))
     private fun tap(text: String) { await(text); ui.onAllNodes(hasText(text, substring = true)).onFirst().performClick(); ui.waitForIdle() }
     private fun press(label: String) { await(hasContentDescription(label)); ui.onAllNodes(hasContentDescription(label)).onFirst().performClick(); ui.waitForIdle() }
+    private fun hold(label: String) { await(hasContentDescription(label)); ui.onAllNodes(hasContentDescription(label)).onFirst().performTouchInput { longClick() }; ui.waitForIdle() }
     private fun toLibrary() {
         ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeLeft() }; ui.waitForIdle()
         try { ui.onNodeWithText("Library").assertIsDisplayed() } catch (failure: AssertionError) { shot("failed"); throw failure }
@@ -163,6 +165,8 @@ class LiveAppTest(private val size: Int) {
         ui.onAllNodes(isRoot()).onFirst().performRotaryScrollInput { rotateToScrollVertically(if (down) -200f else 200f) }
         ui.mainClock.advanceTimeBy(300); shot("volume")
         phone.until("the crown turned the volume") { if (down) it.volume!! < before else it.volume!! > before }
+        val from = phone.now().positionMs
+        hold("Next"); phone.until("a long press skips on") { it.title.startsWith("A Very Long") && it.positionMs - from in 18_000..28_000 }
         press("Queue"); await("Queue · 3"); shot("queue")
         tapRow("Attic"); phone.until("jumped") { it.title == "Attic" }
         press("More"); await("Playback"); shot("more")
@@ -224,6 +228,11 @@ class LiveAppTest(private val size: Int) {
         press("Play"); desktop.until("the desktop plays") { it.status == Status.Playing }
         press("Next"); desktop.until("the desktop's next") { it.title.startsWith("A Very Long") }
         assertEquals("Harbour Lights", phone.now().album)
+        runBlocking { phone.handle(Request.Do(Command.PlayPause)) }; phone.until("the phone is quiet") { it.status == Status.Paused }
+        val from = desktop.now().positionMs
+        hold("Next"); await("+20 seconds"); shot("skip")
+        desktop.until("the desktop skipped on") { it.status == Status.Playing && it.positionMs - from in 18_000..32_000 }
+        assertTrue(desktop.now().title.startsWith("A Very Long"))
         press("More"); await("Continue on phone"); shot("more-desktop")
         tapRow("Continue on phone"); phone.until("continued here") { it.title.startsWith("A Very Long") }
         desktop.until("it paused there") { it.status == Status.Paused }

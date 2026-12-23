@@ -44,6 +44,9 @@ interface Host {
 /** Answers the watch's requests from Rufin's API. */
 class Relay(private val client: RufinClient, private val host: Host, scope: CoroutineScope) {
     private val tracker = StateTracker(client, host, scope)
+    private val seek = PeerSeek(client, tracker) { peer, command, millis ->
+        control(peer, buildJsonObject { put("command", command); millis?.let { put("millis", it) } })
+    }
 
     suspend fun handle(request: Request): Reply = try {
         tracker.keep()
@@ -98,9 +101,10 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
     private suspend fun playback(action: String, body: JsonObjectBuilder.() -> Unit = {}) =
         client.post("/api/playback/$action", buildJsonObject(body))
 
-    /** Rufin Connect carries these to the other device; it takes no relative seek, favorite or sleep timer. */
+    /** Rufin Connect carries these to the other device; it takes no favorite or sleep timer. */
     private suspend fun onPeer(peer: String, command: Command) {
-        val control = buildJsonObject {
+        if (command is Command.SeekBy) return seek.by(peer, command.ms)
+        control(peer, buildJsonObject {
             when (command) {
                 Command.PlayPause -> put("command", "play_pause")
                 Command.Next -> put("command", "next")
@@ -110,9 +114,12 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
                 is Command.AutoDj -> { put("command", "auto_dj"); put("enabled", command.on) }
                 else -> throw IllegalArgumentException("Another device can't do that from here")
             }
-        }
+        })
+    }
+
+    private suspend fun control(peer: String, command: JsonObject) {
         client.post("/api/connect", buildJsonObject {
-            put("action", "control"); put("peer", peer); put("command", control)
+            put("action", "control"); put("peer", peer); put("command", command)
         })
     }
 

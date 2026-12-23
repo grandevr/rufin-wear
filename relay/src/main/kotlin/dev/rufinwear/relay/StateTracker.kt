@@ -12,6 +12,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
@@ -28,6 +29,23 @@ internal class StateTracker(private val client: RufinClient, private val host: H
 
     /** Whether the phone plays through another device, whose volume is Rufin's to set. */
     val casting get() = known.value.state?.playback?.castingTo != null
+
+    val playing get() = known.value.state?.playback?.status == Status.Playing
+
+    /** Devices that pause only to be read, which the watch need not see. */
+    private val held = MutableStateFlow(emptySet<String>())
+
+    fun hold(peer: String) { held.update { it + peer } }
+
+    fun release(peer: String) {
+        scope.launch {
+            // Until the news of its playing again came.
+            delay(SETTLE)
+            held.update { it - peer }
+            val connect = try { client.get("/api/connect") } catch (failure: Exception) { failure.rethrowCancellation(); return@launch }
+            if (known.value.state != null) update { it.with(connect, Unit) }
+        }
+    }
 
     @Synchronized
     fun keep() {
@@ -111,7 +129,7 @@ internal class StateTracker(private val client: RufinClient, private val host: H
     private fun State.with(json: JsonObject, @Suppress("UNUSED_PARAMETER") connect: Unit): State = copy(
         phoneName = json.obj("settings")?.text("name").orEmpty(),
         connectOn = json.obj("settings")?.flag("enabled") == true,
-        peers = peers(json),
+        peers = peers(json).map { if (it.id in held.value) it.copy(playing = true) else it },
     )
 
     /** Takes a change in; the revision moves only when the watch would show something else. */
@@ -143,6 +161,7 @@ internal class StateTracker(private val client: RufinClient, private val host: H
         val FIRST_REVISION = System.currentTimeMillis()
         const val IDLE = 45_000L
         const val RETRY = 700L
+        const val SETTLE = 1_500L
         const val START_ATTEMPTS = 8
         const val FIRST_WAIT = 9_000L
         const val MAX_WAIT = 20_000L

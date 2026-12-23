@@ -188,6 +188,24 @@ class LiveRelayTest {
         done(Request.Do(Command.Volume(0.25f), peer.id)); untilThere("volume") { it.volume == 0.25f }
         done(Request.Do(Command.Shuffle(true), peer.id)); untilThere("shuffle") { it.shuffle }
         done(Request.Do(Command.Shuffle(false), peer.id)); untilThere("shuffle off") { !it.shuffle }
+        // The phone has to be quiet for this.
+        if (state().playback.status == Status.Playing) {
+            assertTrue(ask(Request.Do(Command.SeekBy(20_000), peer.id)) is Reply.Failed)
+            assertEquals(Status.Playing, there().status)
+            done(Request.Do(Command.PlayPause)); untilPlaying("the phone is quiet") { it.status == Status.Paused }
+        }
+        for ((ms, times) in listOf(20_000L to 3, -20_000L to 1)) repeat(times) {
+            val from = there().positionMs
+            done(Request.Do(Command.SeekBy(ms), peer.id))
+            untilThere("moved by $ms") { it.status == Status.Playing && it.positionMs - from in ms - 1_500..ms + 3_000 }
+            assertTrue("the watch doesn't see the short pause", state().peer().playing)
+        }
+        done(Request.Do(Command.SeekBy(-600_000), peer.id)); untilThere("the start") { it.status == Status.Playing && it.positionMs < 3_000 }
+        done(Request.Do(Command.PlayPause, peer.id)); untilThere("paused again") { it.status == Status.Paused }
+        until("the watch sees that it paused again") { !it.peer().playing }
+        val paused = there().positionMs
+        done(Request.Do(Command.SeekBy(20_000), peer.id)); untilThere("moved while paused") { it.status == Status.Paused && it.positionMs - paused in 18_500..23_000 }
+        done(Request.Do(Command.PlayPause, peer.id)); untilThere("plays on") { it.status == Status.Playing }
         done(Request.ContinueHere(peer.id))
         untilPlaying("its queue plays here") { it.title.startsWith("A Very Long") && it.status == Status.Playing && it.queueTotal == 3 }
         untilThere("it paused") { it.status == Status.Paused }

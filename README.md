@@ -25,6 +25,7 @@ Then open Rufin Wear on your watch.
 ## Tips
 
 - Swipe left from the player to reach your library.
+- Hold the next or previous button to skip 20 seconds. On another device the music pauses for a moment while it skips, and your phone must not be playing.
 - Hold a song, album or playlist to play it next or add it to the queue.
 - Tap the devices button to choose what you control.
 

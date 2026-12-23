@@ -117,10 +117,11 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
             Text(playback.artist, Modifier.padding(horizontal = width * 0.13f), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(Modifier.weight(1f).fillMaxWidth(), Arrangement.spacedBy(if (large) 8.dp else 4.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+                val seekable = !ambient && (peer != null || playback.canSeek)
                 val side = if (large) 56.dp else 50.dp
-                Side(Icons.Rounded.SkipPrevious, "Previous", side, ambient, model::previous)
+                Side(Icons.Rounded.SkipPrevious, "Previous", side, ambient, model::previous, "Back 20 seconds", { model.skip(false) }.takeIf { seekable })
                 PlayButton(model, remote, if (large) 80.dp else 68.dp, ambient)
-                Side(Icons.Rounded.SkipNext, "Next", side, ambient, model::next)
+                Side(Icons.Rounded.SkipNext, "Next", side, ambient, model::next, "Forward 20 seconds", { model.skip(true) }.takeIf { seekable })
             }
             // The device's name takes the place of the buttons' labels: it says where the sound is.
             val where = peer?.name ?: playback.castingTo
@@ -168,8 +169,8 @@ private fun PlayButton(model: RemoteModel, remote: Remote, size: Dp, ambient: Bo
 }
 
 @Composable
-private fun Side(icon: ImageVector, label: String, size: Dp, ambient: Boolean, onClick: () -> Unit) =
-    IconButton(onClick, Modifier.size(size).alpha(if (ambient) 0f else 1f)) { Icon(icon, label, Modifier.size(32.dp)) }
+private fun Side(icon: ImageVector, label: String, size: Dp, ambient: Boolean, onClick: () -> Unit, longLabel: String, onLongClick: (() -> Unit)?) =
+    IconButton(onClick, Modifier.size(size).alpha(if (ambient) 0f else 1f), onLongClick = onLongClick, onLongClickLabel = longLabel) { Icon(icon, label, Modifier.size(32.dp)) }
 
 @Composable
 private fun Way(icon: ImageVector, label: String, modifier: Modifier, active: Boolean = false, onClick: () -> Unit) =
