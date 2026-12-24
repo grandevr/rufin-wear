@@ -53,12 +53,20 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: Is the signing key there?
+      - name: Is the signing key right?
         env:
           KEY: ${{ secrets.SIGNING_KEY }}
           PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: |
           [[ -n "$KEY" && -n "$PASSWORD" ]] || { echo "::error::Add the secrets SIGNING_KEY and SIGNING_PASSWORD under Settings, Secrets and variables, Actions. Then run this again."; exit 1; }
+          store="$RUNNER_TEMP/check.keystore"
+          trap 'rm -f "$store"' EXIT
+          (umask 077; base64 --decode <<< "$KEY" > "$store" 2> /dev/null) || { echo "::error::SIGNING_KEY isn't the text of SIGNING_KEY.txt. Paste all of it again."; exit 1; }
+          if ! answer=$(keytool -list -keystore "$store" -storetype PKCS12 -storepass:env PASSWORD -alias rufin-wear 2>&1); then
+            if grep -q "password was incorrect" <<< "$answer"; then echo "::error::SIGNING_PASSWORD doesn't fit the key. Paste the text of SIGNING_PASSWORD.txt again."
+            else echo "::error::SIGNING_KEY is incomplete. Paste all of SIGNING_KEY.txt again."; fi
+            exit 1
+          fi
       - name: Get the Android SDK
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
