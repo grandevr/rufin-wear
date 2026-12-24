@@ -65,8 +65,8 @@ class Relay(private val client: RufinClient, private val host: Host, private val
     }
 
     suspend fun handle(request: Request): Reply = try {
-        // A song for the watch comes from the music server, so Rufin can sleep.
-        if (request !is Request.SongLink && request !is Request.SongPart) tracker.keep(open = request is Request.Watch && request.waitMs >= LONG_WAIT)
+        // Most songs for the watch come from a music server, so Rufin can sleep.
+        if (request !is Request.SongPart && (request !is Request.SongLink || music?.needsRufin(request.uri) == true)) tracker.keep(open = request is Request.Watch && request.waitMs >= LONG_WAIT)
         when (request) {
             is Request.Watch -> tracker.next(request.since, request.waitMs)
             // One after another there: two quick taps on play would otherwise both see it paused.

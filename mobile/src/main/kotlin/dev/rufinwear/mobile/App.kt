@@ -44,7 +44,8 @@ class App : Application() {
     val version by lazy { packageManager.getPackageInfo(packageName, 0).longVersionCode.toInt() }
     val installer by lazy { WatchInstaller(this, scope, installed = { store.watchVersion = version }) }
     val updates by lazy { Updates(this, scope) }
-    val music by lazy { MusicServer(client, store, File(cacheDir, "songs"), scope) }
+    val songs by lazy { PhoneSongs(this) }
+    val music by lazy { MusicServer(client, store, File(cacheDir, "songs"), scope, songs) }
     val relay by lazy { Relay(client, host, scope, music) }
 }
 
@@ -54,9 +55,11 @@ class Preferences(context: Context) : SignInStore, MusicStore {
         get() = file.getString("sign-in", null)?.let { runCatching { Json.decodeFromString<SignIn>(it) }.getOrNull() }
         set(value) = file.edit { if (value == null) remove("sign-in") else putString("sign-in", Json.encodeToString<SignIn>(value)) }
 
-    override var musicSignIn: MusicSignIn?
-        get() = file.getString("music-sign-in", null)?.let { runCatching { Json.decodeFromString<MusicSignIn>(it) }.getOrNull() }
-        set(value) = file.edit { if (value == null) remove("music-sign-in") else putString("music-sign-in", Json.encodeToString(value)) }
+    override var musicSignIns: List<MusicSignIn>
+        // Up to 0.8 there was one, of Navidrome.
+        get() = file.getString("music-sign-ins", null)?.let { runCatching { Json.decodeFromString<List<MusicSignIn>>(it) }.getOrNull() }
+            ?: listOfNotNull(file.getString("music-sign-in", null)?.let { runCatching { Json.decodeFromString<MusicSignIn>(it) }.getOrNull() })
+        set(value) = file.edit { remove("music-sign-in"); putString("music-sign-ins", Json.encodeToString(value)) }
 
     /** Rufin's Controller port, which its settings can change. */
     var port: Int
