@@ -3,6 +3,7 @@ package dev.rufinwear.mobile
 import com.flyfish233.crypto.spake2.Spake2Context
 import com.flyfish233.crypto.spake2.Spake2Role
 import java.io.IOException
+import javax.net.ssl.SSLProtocolException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -29,30 +30,76 @@ class WatchInstallerTest {
         override suspend fun install(at: Address, app: ByteArray) { done += "install ${app.size} on ${at.host}:${at.port}" }
     }
 
-    private fun run(device: Adb, address: String, code: String = ""): Install = runBlocking {
-        val installer = WatchInstaller(RuntimeEnvironment.getApplication(), CoroutineScope(Dispatchers.Default), device) { ByteArray(3) }
-        installer.start(code, address)
-        withTimeout(30_000) { installer.progress.first { it !is Install.Working } }
+    /** The network: what a search for a watch, or for one that shows a code, finds. */
+    private inner class Network(var watch: Address? = null, var pairing: Address? = null) : Nearby {
+        override suspend fun connectable(host: String?) = watch?.takeIf { host == null || it.host == host }
+        override suspend fun pairing() = pairing
+        override fun close() = Unit
     }
 
-    @Test fun `a watch that is paired gets the app`() {
-        assertEquals(Install.Done, run(Device(), " 192.168.1.20:37123 "))
-        assertEquals(listOf("install 3 on 192.168.1.20:37123"), done)
+    /** A watch that knows this phone only once it is paired. */
+    private inner class Stranger : Device() {
+        var paired = false
+        override suspend fun pair(at: Address, code: String) { if (code != "123456") throw IOException("wrong"); super.pair(at, code); paired = true }
+        override suspend fun kind(at: Address): String = if (paired) super.kind(at) else throw NotPaired(IOException("closed"))
+    }
+
+    private fun installer(device: Adb, network: Nearby = Network()) =
+        WatchInstaller(RuntimeEnvironment.getApplication(), CoroutineScope(Dispatchers.Default), device, { network }) { ByteArray(3) }
+
+    private fun WatchInstaller.run(code: String = "", address: String = ""): Install = runBlocking {
+        start(code, address)
+        withTimeout(30_000) { progress.first { it !is Install.Working } }
+    }
+
+    @Test fun `a watch that is paired gets the app without being asked for anything`() {
+        assertEquals(Install.Done, installer(Device(), Network(watch = Address("192.168.1.20", 37123))).run())
+        assertEquals(Install.Done, installer(Device()).run(address = " 192.168.1.21:37123 "))
+        assertEquals(listOf("install 3 on 192.168.1.20:37123", "install 3 on 192.168.1.21:37123"), done)
+    }
+
+    @Test fun `a watch that doesn't know this phone needs only a code`() {
+        val installer = installer(Stranger(), Network(Address("192.168.1.20", 37123), Address("192.168.1.20", 41447)))
+        assertEquals(Install.Asks(Need.Code), installer.run())
+        val wrong = installer.run("654321") as Install.Asks
+        assertEquals(Need.Code, wrong.need)
+        assertTrue(wrong.fresh && wrong.problem!!.startsWith("Pairing didn't work"))
+        assertEquals(Install.Done, installer.run("123456"))
+        assertEquals(listOf("pair 123456", "install 3 on 192.168.1.20:37123"), done)
+    }
+
+    @Test fun `on a network that finds nothing, each address is asked for once`() {
+        val installer = installer(Stranger())
+        assertEquals(Need.Address, (installer.run() as Install.Asks).need)
+        assertEquals(Install.Asks(Need.Code), installer.run(address = "192.168.1.20:37123"))
+        // The code may still be good, so what was typed stays.
+        assertEquals(Need.CodeAndAddress to false, (installer.run("123456") as Install.Asks).let { it.need to it.fresh })
+        assertEquals(Install.Done, installer.run("123456", "192.168.1.20:41447"))
+        assertEquals(listOf("pair 123456", "install 3 on 192.168.1.20:37123"), done)
     }
 
     @Test fun `a watch that isn't found after pairing is asked for`() {
-        assertEquals(Install.Paired, run(Device(), "192.168.1.20:41447", "123456"))
-        assertEquals(listOf("pair 123456"), done)
+        val installer = installer(Stranger())
+        assertEquals(Install.Asks(Need.AddressOncePaired), installer.run("123456", "192.168.1.20:41447"))
+        assertEquals(Install.Done, installer.run(address = "192.168.1.20:37123"))
     }
 
     @Test fun `nothing is installed on what is no watch, or can't be reached`() {
-        assertEquals(Install.Failed("192.168.1.9 isn't a watch. Type the address your watch shows."), run(Device("nosdcard"), "192.168.1.9:5555"))
-        assertTrue((run(Device(), "192.168.1.9") as Install.Failed).reason.startsWith("Type the address"))
+        assertEquals(Install.Asks(Need.Address, "192.168.1.9 isn't a watch. Type the address your watch shows."), installer(Device("nosdcard")).run(address = "192.168.1.9:5555"))
+        assertTrue((installer(Device()).run(address = "192.168.1.9") as Install.Asks).problem!!.startsWith("Type the address"))
         val away = object : Device() { override suspend fun kind(at: Address): String = throw IOException("refused") }
-        assertTrue((run(away, "192.168.1.9:5555") as Install.Failed).reason.startsWith("Couldn't reach your watch"))
-        val unknown = object : Device() { override suspend fun kind(at: Address): String = throw NotPaired(IOException("closed")) }
-        assertTrue((run(unknown, "192.168.1.9:5555") as Install.Failed).reason.startsWith("Your watch doesn't know this phone"))
+        assertTrue((installer(away).run(address = "192.168.1.9:5555") as Install.Asks).problem!!.startsWith("Couldn't reach your watch"))
         assertTrue(done.isEmpty())
+        val full = object : Device() { override suspend fun install(at: Address, app: ByteArray) = throw IOException("Install failed: INSUFFICIENT_STORAGE") }
+        assertEquals(Install.Failed("Your watch is out of storage."), installer(full).run(address = "192.168.1.9:5555"))
+    }
+
+    @Test fun `a refused key is told from a broken connection`() {
+        val refusal = SSLProtocolException("Read error: ssl=0x715b: Failure in SSL library, usually a protocol error\nerror:10000416:SSL routines:OPENSSL_internal:SSLV3_ALERT_CERTIFICATE_UNKNOWN")
+        assertTrue(NotPaired.told(refusal))
+        assertTrue(NotPaired.told(IOException(refusal)))
+        assertFalse(NotPaired.told(SSLProtocolException("Connection reset by peer")))
+        assertFalse(NotPaired.told(IOException("refused")))
     }
 
     @Test fun `addresses read as the watch shows them`() {
@@ -77,7 +124,7 @@ class WatchInstallerTest {
 
     @Test fun `an app the watch won't prepare is installed all the same`() {
         val stubborn = object : Device() { override suspend fun prepare(at: Address) { done += "prepare"; throw IOException("not allowed") } }
-        assertEquals(Install.Done, run(stubborn, "192.168.1.20:37123"))
+        assertEquals(Install.Done, installer(stubborn).run(address = "192.168.1.20:37123"))
         assertEquals(listOf("install 3 on 192.168.1.20:37123", "prepare"), done)
     }
 }

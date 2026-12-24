@@ -354,24 +354,42 @@ private fun InstallStep(watch: Watch, waiting: Boolean, install: Install, start:
         TextButton({ opened = true }) { Text(if (updates) "Reinstall or update the watch app" else "Install the watch app") }
         return
     }
-    // A code works once, and the port next to it is only for pairing.
-    LaunchedEffect(install) { if (install == Install.Paired || install == Install.Done) { code = ""; address = "" } }
-    val working = install is Install.Working
-    Step(if (updates) "Update the watch app" else "Install the watch app", "Your phone and watch need to be on the same Wi-Fi.\n\n" +
-        "1. On the watch, open Settings, Developer options, and turn on Wireless debugging. If there are no Developer options, open Settings, About watch, Versions, and tap Build number seven times.\n\n" +
-        "2. In Wireless debugging, tap Pair new device and enter the code it shows here. If you did this before, leave the code empty.") {
-        OutlinedTextField(code, { typed -> code = typed.filter(Char::isDigit).take(6) }, Modifier.fillMaxWidth(), enabled = !working, label = { Text("Pairing code") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-        OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), enabled = !working, label = { Text("IP address and port") }, singleLine = true,
-            supportingText = { Text("Only needed if your watch isn't found.") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-        Button({ start(code, address) }, enabled = !working && (code.isEmpty() || code.length == 6)) { Text(if (updates) "Update" else "Install") }
+    // What it asked for last stays on the screen while it works on it.
+    var need by rememberSaveable { mutableStateOf<Need?>(null) }
+    LaunchedEffect(install) {
         when (install) {
-            Install.Idle -> Unit
-            is Install.Working -> Text(install.step, style = MaterialTheme.typography.bodyMedium)
-            is Install.Failed -> Text(install.reason, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-            Install.Paired -> Text("Your watch is paired. Now go back one screen on the watch and type the IP address and port you see there.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
-            Install.Done -> Text("Done. Open Rufin Wear on your watch. You can turn Wireless debugging off again.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+            is Install.Working -> Unit
+            is Install.Asks -> { need = install.need; if (install.fresh) { code = ""; address = "" } }
+            else -> { need = null; code = ""; address = "" }
         }
+    }
+    val working = install is Install.Working
+    val action = if (updates) "Update" else "Install"
+    val done = install == Install.Done
+    Step("$action the watch app", when {
+        done -> "Done. Open Rufin Wear on your watch. You can turn Wireless debugging off again."
+        need == null -> "1. On the watch, open Settings, Developer options, and turn on Wireless debugging. If there are no Developer options, open Settings, About watch, Versions, and tap Build number seven times.\n\n" +
+            "2. Put your phone and watch on the same Wi-Fi and tap $action. If a pairing code is needed, you're asked for it then."
+        need == Need.Address -> "If trying again doesn't help, type the IP address and port that the watch shows under Wireless debugging."
+        need == Need.AddressOncePaired -> "Your watch is paired. Now go back one screen on the watch and type the IP address and port you see there."
+        else -> "Your watch needs to be paired with this phone once. On the watch, under Wireless debugging, tap Pair new device and type the code it shows."
+    }) {
+        val asksCode = need == Need.Code || need == Need.CodeAndAddress
+        val asksAddress = need != null && need != Need.Code
+        if (install is Install.Asks) install.problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        if (asksCode) OutlinedTextField(code, { typed -> code = typed.filter(Char::isDigit).take(6) }, Modifier.fillMaxWidth(), enabled = !working, label = { Text("Pairing code") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+        if (asksAddress) OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), enabled = !working, label = { Text("IP address and port") }, singleLine = true,
+            supportingText = if (asksCode) { { Text("The one next to the code. Leave it empty to search again.") } } else null,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+        if (done) TextButton({ start("", "") }) { Text("$action again") }
+        else Button({ start(code, address) }, enabled = !working && (!asksCode || code.length == 6)) {
+            Text(when { asksCode -> "Pair and ${action.lowercase()}"; need == Need.Address && address.isBlank() -> "Try again"; else -> action })
+        }
+        // Should the watch's refusal get lost on the way.
+        if (need == Need.Address && !working) TextButton({ need = Need.Code; address = "" }) { Text("Enter a pairing code") }
+        if (install is Install.Working) Text(install.step, style = MaterialTheme.typography.bodyMedium)
+        if (install is Install.Failed) Text(install.reason, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }
 }
 

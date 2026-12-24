@@ -23,7 +23,7 @@ You need Rufin on your Android phone and a watch with Wear OS 3 or later.
 2. In Rufin, open the **Controller** page and turn on **Enable Controller**.
 3. Open Rufin Wear on your phone. It shows a six-digit code.
 4. In Rufin, choose **Approve** next to **Quick Connect** and enter the code.
-5. Back in Rufin Wear, install the watch app: turn on **Wireless debugging** on your watch, tap **Pair new device** there, and enter the code it shows. The app walks you through it.
+5. Back in Rufin Wear, install the watch app: turn on **Wireless debugging** on your watch and tap **Install**. The first time, it asks for a pairing code, which your watch shows under **Pair new device**.
 
 Then open Rufin Wear on your watch.
 
@@ -45,7 +45,7 @@ You can save albums, playlists and songs to your watch and play them there throu
 
 ## Updates
 
-The phone app tells you when a new version is out. Update the phone app from there, open it again, and let it update the watch app. That works like the first time, usually without a code.
+The phone app tells you when a new version is out. Update the phone app from there, open it again, and let it update the watch app. For that, turn on **Wireless debugging** on your watch again. You don't need to pair again.
 
 ## Tips
 
