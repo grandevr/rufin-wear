@@ -115,7 +115,6 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
     val saved get() = own.saved
     val saving get() = own.saving
 
-
     /** The queue as it was last read, with the order it was read in. It shows at once when it is opened again. */
     var queued by mutableStateOf<Queued?>(null)
         private set
@@ -135,9 +134,10 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
         while (true) {
             val since = remote.value.takeIf { it.trouble == null }?.state?.revision ?: 0
             read(Request.Watch(since, WAIT))
-            if (remote.value.trouble != null) delay(RETRY)
-            // A raised wrist wants to see what plays now.
-            else if (ambient.value) withTimeoutOrNull(AMBIENT_PAUSE) { ambient.first { !it } }
+            val lost = remote.value.trouble != null
+            if (lost) delay(RETRY)
+            // A raised wrist wants to see what plays now. Without a phone that is known only for the watch itself.
+            if (ambient.value && (!lost || remote.value.onWatch)) withTimeoutOrNull(AMBIENT_PAUSE) { ambient.first { !it } }
         }
     }
 
@@ -340,6 +340,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
     }
 
     fun continueHere(peer: String) {
+        own.player.pause()
         control(null)
         act(done = "Playing on phone") { link.get(Request.ContinueHere(peer)) }
     }
@@ -377,6 +378,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
 
     /** Plays [what] on [output], and from then on whatever the phone plays. */
     fun playOn(what: Playable, output: Output, shuffle: Boolean) {
+        own.player.pause()
         control(null)
         act(done = "Plays on ${output.name}") { link.get(Request.PlayOn(what, output, shuffle)) }
     }

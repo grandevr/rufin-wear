@@ -1,9 +1,9 @@
 ### New
 
-- **Song time on the player.** It shows where the song is and how long it is.
-- **Volume bar.** A new button opens a curved bar you can drag or tap.
-- **Your choice of buttons.** Turn each player button on or off in Settings. Lyrics and queue start off.
-- **Faster queue.** Once opened, it shows right away the next time.
+- **Listen without your phone.** Save albums, playlists and songs to your watch, with their lyrics, and play them through your Bluetooth headphones. It works with Navidrome and other Subsonic servers.
+- **On this watch.** Your saved music is in the library, and is offered when your phone is out of reach.
+
+To set it up, open Rufin Wear on your phone and sign in under **Listen without your phone**. You need to do this once.
 
 ### Coming from 0.5.0 or earlier
 
