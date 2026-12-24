@@ -8,9 +8,13 @@ import dev.rufinwear.protocol.Row
 import dev.rufinwear.protocol.Wire
 import java.io.File
 import java.security.MessageDigest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -36,17 +40,29 @@ data class Contents(val lists: List<SavedList> = emptyList(), val songs: Map<Str
 }
 
 /** What is saved on this watch to be played without the phone: the songs with their covers and lyrics. */
-class Saved(context: Context) {
+class Saved(context: Context, /** Reads what there is; without it, that is read before anything else happens. */ reader: CoroutineScope? = null) {
     private val folder = File(context.filesDir, "saved")
     private val index = AtomicFile(File(folder, "index.json"))
     private val json = Json { ignoreUnknownKeys = true }
-    private val now = MutableStateFlow(read())
+    private val now = MutableStateFlow(Contents())
+    private val read = CompletableDeferred<Unit>()
+    /** Empty until it is [ready]. */
     val contents: StateFlow<Contents> = now.asStateFlow()
+
+    init {
+        fun start() { try { now.value = read() } finally { read.complete(Unit) } }
+        if (reader == null) start() else reader.launch { start() }
+    }
+
+    /** Waits until what is saved is known. */
+    suspend fun ready() = read.await()
 
     private fun read(): Contents = runCatching { json.decodeFromString<Contents>(index.readFully().decodeToString()) }.getOrDefault(Contents())
 
     @Synchronized
     private fun change(change: (Contents) -> Contents) {
+        // A moment at most, and only right after the app started.
+        if (!read.isCompleted) runBlocking { read.await() }
         val before = now.value
         val changed = change(before)
         // A song stays as long as one list has it.

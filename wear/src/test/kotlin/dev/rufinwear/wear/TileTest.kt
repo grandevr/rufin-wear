@@ -101,4 +101,14 @@ class TileTest {
         assertEquals("Playing", tile.start(link, rows, tile.run { rows[1].id }))
         assertEquals(listOf<Request>(Request.Play(Playable.Page(Node.Album(1)))), asked)
     }
+
+    @Test fun `it asks again when the song ends, and seldom while nothing plays`() {
+        fun song(status: Status, at: Long, loading: Boolean = false) = service.freshFor(Playback(status, "Song", positionMs = at, durationMs = 200_000, loading = loading))
+        assertEquals(101_000L, song(Status.Playing, 100_000))
+        assertEquals("not at every moment near the end", 60_000L, song(Status.Playing, 199_000))
+        assertEquals("someone may have skipped it", 180_000L, song(Status.Playing, 0))
+        assertEquals(600_000L, song(Status.Paused, 100_000))
+        assertEquals(60_000L, song(Status.Paused, 0, loading = true))
+        assertEquals("the phone may be back soon", 60_000L, service.freshFor(null))
+    }
 }

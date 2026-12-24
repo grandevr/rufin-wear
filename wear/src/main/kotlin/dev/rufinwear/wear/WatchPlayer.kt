@@ -16,6 +16,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
@@ -155,7 +156,18 @@ class SessionPlayer(private val context: Context, private val saved: Saved) : Wa
         player.shuffleModeEnabled = false
     }
 
+    /** The order of the songs in a timeline, shuffled or not. It is asked for at every event of the player. */
+    private class Ordered(val songs: Timeline, val shuffled: Boolean, val order: List<Int>)
+    private var ordered: Ordered? = null
+
     private fun order(player: Player): List<Int> {
+        val songs = player.currentTimeline
+        val shuffled = player.shuffleModeEnabled
+        ordered?.takeIf { it.songs === songs && it.shuffled == shuffled }?.let { return it.order }
+        return read(player).also { ordered = Ordered(songs, shuffled, it) }
+    }
+
+    private fun read(player: Player): List<Int> {
         val songs = player.currentTimeline
         return generateSequence(songs.getFirstWindowIndex(player.shuffleModeEnabled).takeIf { it != C.INDEX_UNSET }) { index ->
             songs.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled).takeIf { it != C.INDEX_UNSET }
@@ -211,6 +223,9 @@ class PlaybackService : MediaSessionService() {
             .setSuppressPlaybackOnUnsuitableOutput(true)
             .setDeviceVolumeControlEnabled(true)
             .build()
+        // Lets the watch's sound chip decode, and its processor sleep meanwhile, where it can do that without gaps between songs.
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setAudioOffloadPreferences(
+            AudioOffloadPreferences.Builder().setAudioOffloadMode(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED).setIsGaplessSupportRequired(true).build()).build()
         // Opens the system's choice of headphones when there are none.
         player.addListener(WearUnsuitableOutputPlaybackSuppressionResolverListener(this))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)

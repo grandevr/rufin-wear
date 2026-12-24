@@ -7,6 +7,7 @@ import dev.rufinwear.protocol.Status
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -14,8 +15,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 
 /** Follows Rufin's event streams while a watch asks for the state, and stops when it no longer does. */
 internal class StateTracker(private val client: RufinClient, private val host: Host, private val scope: CoroutineScope) {
@@ -24,7 +28,8 @@ internal class StateTracker(private val client: RufinClient, private val host: H
 
     private val known = MutableStateFlow(Known(null, 0, null))
     private var job: Job? = null
-    @Volatile private var lastAsked = 0L
+    /** Until when Rufin is followed, unless a watch asks again. */
+    @Volatile private var until = 0L
     private val outputChecks = Channel<Unit>(Channel.CONFLATED)
 
     /** Whether the phone plays through another device, whose volume is Rufin's to set. */
@@ -77,9 +82,10 @@ internal class StateTracker(private val client: RufinClient, private val host: H
     private fun JsonObject.session(peer: String) = list("sessions").firstOrNull { it.text("device") == peer }
     private fun JsonObject.title(peer: String) = session(peer)?.text("title")
 
+    /** Follows Rufin for a while. One request alone, as from a tile, isn't followed by others the way those of the open app are. */
     @Synchronized
-    fun keep() {
-        lastAsked = now()
+    fun keep(open: Boolean) {
+        until = maxOf(until, now() + if (open) IDLE else BRIEF)
         if (job?.isActive != true) job = scope.launch { follow() }
     }
 
@@ -88,10 +94,11 @@ internal class StateTracker(private val client: RufinClient, private val host: H
 
     /** Whether no watch asks any more. A request that comes at that very moment starts the next [follow]. */
     @Synchronized
-    private fun ended(): Boolean = (now() - lastAsked >= IDLE).also { if (it) end() }
+    private fun ended(): Boolean = (now() >= until).also { if (it) end() }
 
     private fun end() {
         job = null
+        until = 0
         known.value = Known(null, 0, null)
         host.release()
     }
@@ -129,22 +136,28 @@ internal class StateTracker(private val client: RufinClient, private val host: H
                 // Rufin takes a few seconds to start, and its streams end whenever its Controller restarts.
                 if (failure !is Unreachable || attempts++ >= START_ATTEMPTS) known.value = Known(null, 0, failed(failure, host))
             }
-            delay(RETRY)
+            // One that stays away is asked less often.
+            delay(if (attempts > START_ATTEMPTS) SELDOM_RETRY else RETRY)
         }
     }
 
     /** Reads the state and follows it until a stream ends or no watch asks any more. */
     private suspend fun read(started: () -> Unit) = coroutineScope {
+        val asked = async { client.get("/api/connect") }
+        val offered = async {
+            // 404 on a Rufin without output choice.
+            val outputs = try { client.get("/api/outputs") } catch (_: Refused) { null }
+            (outputs != null) to if (outputs != null) receiver(outputs) else castingTo(false)
+        }
+        // The playback last, as its position is of the moment it was read.
+        val connect = asked.await()
+        val (offersOutputs, casting) = offered.await()
         val playback = client.get("/api/playback")
-        val connect = client.get("/api/connect")
-        // 404 on a Rufin without output choice.
-        val offersOutputs = try { client.get("/api/outputs"); true } catch (_: Refused) { false }
-        val casting = castingTo(offersOutputs)
         update(true) { it.with(playback).with(connect, Unit).copy(outputs = offersOutputs).let { s -> s.copy(playback = s.playback.copy(castingTo = casting)) } }
         started()
         val children = listOf(
-            launch { client.events("/api/playback/events", "playback").collect { json -> update(true) { it.with(json) }; outputChecks.trySend(Unit) } },
-            launch { client.events("/api/connect/events", "connect").collect { json -> update { it.with(json, Unit) } } },
+            launch { followPlayback() },
+            launch { client.events("/api/connect/events", "connect").collect { text -> val json = parse(text); update { it.with(json, Unit) } } },
             launch {
                 for (check in outputChecks) {
                     val name = castingTo(offersOutputs)
@@ -155,14 +168,38 @@ internal class StateTracker(private val client: RufinClient, private val host: H
             launch { host.volume?.level?.collect { update { it } } },
         )
         launch {
-            while (now() - lastAsked < IDLE && children.take(2).all { it.isActive }) delay(1_000)
+            while (now() < until) {
+                withTimeoutOrNull(until - now()) { select { children.take(2).forEach { it.onJoin {} } }; true } ?: continue
+                break
+            }
             children.forEach { it.cancel() }
         }
     }
 
+    /** Rufin tells the playback twice a second while it plays, and mostly only its position is new. That is read without the rest. */
+    private suspend fun followPlayback() {
+        var last: String? = null
+        var checked = 0L
+        client.events("/api/playback/events", "playback").collect { text ->
+            val at = text.indexOf(POSITION)
+            val end = (at + POSITION.length).let { from -> (from until text.length).firstOrNull { !text[it].isDigit() } ?: text.length }
+            val position = if (at < 0 || text.lastIndexOf(POSITION) != at) null else text.substring(at + POSITION.length, end).toLongOrNull()
+            val rest = if (position == null) null else text.removeRange(at, end)
+            if (rest != null && rest == last) update(true) { it.copy(playback = it.playback.copy(positionMs = position!!)) }
+            else { val json = parse(text); update(true) { it.with(json) } }
+            // Where it plays isn't told here. A change of that mostly comes with another one.
+            if (rest == null || rest != last || now() - checked > OUTPUT_AGE) { checked = now(); outputChecks.trySend(Unit) }
+            last = rest
+        }
+    }
+
+    private fun parse(text: String) = Json.parseToJsonElement(text).jsonObject
+
     private suspend fun castingTo(offersOutputs: Boolean): String? =
-        if (offersOutputs) outputs(client.get("/api/outputs")).firstOrNull { it.selected && it.kind != "local" }?.name
+        if (offersOutputs) receiver(client.get("/api/outputs"))
         else client.get("/api/playback/outputs").text("casting")
+
+    private fun receiver(json: JsonObject) = outputs(json).firstOrNull { it.selected && it.kind != "local" }?.name
 
     private fun State.with(json: JsonObject): State = copy(playback = playback(json).copy(castingTo = playback.castingTo))
     private fun State.with(json: JsonObject, @Suppress("UNUSED_PARAMETER") connect: Unit): State = copy(
@@ -199,7 +236,11 @@ internal class StateTracker(private val client: RufinClient, private val host: H
         /** Starts at the clock, so a watch that remembers an older relay's revision never takes it for this one's. */
         val FIRST_REVISION = System.currentTimeMillis()
         const val IDLE = 45_000L
+        const val BRIEF = 10_000L
         const val RETRY = 700L
+        const val SELDOM_RETRY = 3_000L
+        const val POSITION = "\"position_ms\":"
+        const val OUTPUT_AGE = 15_000L
         const val SETTLE = 1_500L
         const val START_ATTEMPTS = 8
         const val FIRST_WAIT = 9_000L

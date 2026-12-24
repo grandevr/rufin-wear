@@ -193,6 +193,9 @@ class Pages(private val model: RemoteModel, private val node: Node, private val 
     var more by mutableStateOf(true); private set
     var trouble by mutableStateOf<Trouble?>(null); private set
 
+    /** Whether the first page was read, and isn't only what it was the last time. */
+    var fresh = false; private set
+
     /** How many rows were asked for, which can be more than the watch has a way to show. */
     private var asked = 0
 
@@ -203,10 +206,18 @@ class Pages(private val model: RemoteModel, private val node: Node, private val 
     }
 
     private suspend fun read() {
-        if (!more) return
+        if (!more && fresh) return
         trouble = null
+        // What was there the last time shows at once, until the phone has told what is there now.
+        val before = if (asked == 0 && rows.isEmpty()) model.pageAtHand(node, query)?.also { rows += it.rows; more = it.more } else null
         try {
             val page = model.ask(Request.Browse(node, asked, PAGE, query)) as Reply.Page
+            if (asked == 0) {
+                fresh = true
+                model.keepPage(node, query, page)
+                if (page == before) { asked = PAGE; return }
+                rows.clear()
+            }
             // A library that changed between two pages can repeat a row, and a list takes each key once.
             val known = rows.mapTo(HashSet()) { it.key }
             rows += page.rows.filter { known.add(it.key) }
@@ -237,7 +248,7 @@ fun BrowseScreen(model: RemoteModel, shelf: Shelf, node: Node, title: String, st
     val filter = rememberTextInput(if (node == Node.Search) "Search" else "Filter $title") { query = it }
 
     LaunchedEffect(pages, retries) {
-        if (pages.rows.isEmpty() || pages.trouble != null) pages.load()
+        if (pages.rows.isEmpty() || !pages.fresh || pages.trouble != null) pages.load()
         // The next page is on its way before the end shows.
         snapshotFlow { list.layoutInfo.let { (it.visibleItems.lastOrNull()?.index ?: 0) >= it.totalItemsCount - AHEAD } to pages.rows.size }
             .collect { (near, _) -> if (near && pages.more && pages.trouble == null) pages.load() }
@@ -503,5 +514,5 @@ private val Node.filters get() = this != Node.Home && this != Node.Radio && this
 
 private const val INPUT = "text"
 private const val PAGE = 25
-private const val AHEAD = 8
+private const val AHEAD = 12
 private const val FEW = 9

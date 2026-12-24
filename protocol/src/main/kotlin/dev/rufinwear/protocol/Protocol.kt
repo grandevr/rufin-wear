@@ -2,8 +2,16 @@
 
 package dev.rufinwear.protocol
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.zip.Deflater
+import java.util.zip.DeflaterOutputStream
+import java.util.zip.Inflater
+import java.util.zip.InflaterInputStream
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.cbor.ByteString
 import kotlinx.serialization.cbor.Cbor
 import kotlinx.serialization.decodeFromByteArray
@@ -24,10 +32,40 @@ object Wire {
 
     private val cbor = Cbor { ignoreUnknownKeys = true; encodeDefaults = false }
 
+    /** The first version of the watch app that reads packed replies. */
+    const val PACKS_FROM = 15
+
+    /** What a packed reply starts with, which no plain one does. */
+    private const val PACKED: Byte = 0
+
     fun encode(request: Request): ByteArray = cbor.encodeToByteArray(request)
     fun encode(reply: Reply): ByteArray = cbor.encodeToByteArray(reply)
     fun request(bytes: ByteArray): Request = cbor.decodeFromByteArray(bytes)
-    fun reply(bytes: ByteArray): Reply = cbor.decodeFromByteArray(bytes)
+    fun reply(bytes: ByteArray): Reply = cbor.decodeFromByteArray(if (bytes.firstOrNull() == PACKED) unpack(bytes) else bytes)
+
+    /** Lists repeat themselves a lot, and come over Bluetooth in a tenth of their size when packed. Pictures and songs are packed already. */
+    fun pack(reply: Reply): ByteArray {
+        val plain = encode(reply)
+        if (plain.size < WORTH_PACKING || reply is Reply.Image || reply is Reply.Images || reply is Reply.Part) return plain
+        val deflater = Deflater(Deflater.DEFAULT_COMPRESSION, true)
+        val packed = ByteArrayOutputStream(plain.size / 4).apply {
+            write(PACKED.toInt())
+            DeflaterOutputStream(this, deflater).use { it.write(plain) }
+        }.toByteArray()
+        deflater.end()
+        return if (packed.size < plain.size) packed else plain
+    }
+
+    private fun unpack(bytes: ByteArray): ByteArray {
+        val inflater = Inflater(true)
+        try {
+            return InflaterInputStream(ByteArrayInputStream(bytes, 1, bytes.size - 1), inflater).use { it.readBytes() }
+        } catch (broken: IOException) {
+            throw SerializationException("A packed reply is broken", broken)
+        } finally { inflater.end() }
+    }
+
+    private const val WORTH_PACKING = 300
 }
 
 @Serializable
@@ -43,6 +81,9 @@ sealed interface Request {
     /** The [limit] tracks around the one that plays. */
     @Serializable data class Queue(val limit: Int = 100) : Request
     @Serializable data class Art(val key: String, val size: Int) : Request
+
+    /** Several covers in one go. Answers [Reply.Images]. */
+    @Serializable data class Arts(val keys: List<String>, val size: Int) : Request
 
     /** Adds the track [uri] to the playlist [playlist], unless it is in there. Answers [Reply.Added]. */
     @Serializable data class AddToPlaylist(val playlist: Long, val uri: String) : Request
@@ -260,6 +301,20 @@ sealed interface Reply {
     @Serializable data class Page(val rows: List<Row>, val more: Boolean) : Reply
     @Serializable data class QueueRows(val rows: List<Row>, val first: Int, val current: Int?, val total: Int) : Reply
     @Serializable class Image(@ByteString val bytes: ByteArray) : Reply
+
+    /**
+     * The covers a [Request.Arts] asked for: one after another in [bytes], each as long as [sizes] says. Songs of one
+     * album share theirs, so [of] tells for each key which cover it has, or that it has [NONE], or is [LATER].
+     */
+    @Serializable class Images(@ByteString val bytes: ByteArray, val sizes: List<Int>, val of: List<Int>) : Reply {
+        fun image(index: Int): ByteArray = sizes.take(index).sum().let { bytes.copyOfRange(it, it + sizes[index]) }
+
+        companion object {
+            const val NONE = -1
+            /** It isn't here yet or had no room, and is to be asked for again. */
+            const val LATER = -2
+        }
+    }
     @Serializable data class Outputs(val outputs: List<Output>) : Reply
     @Serializable data object Done : Reply
     @Serializable data class Link(val url: String) : Reply

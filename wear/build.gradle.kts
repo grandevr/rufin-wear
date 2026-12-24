@@ -45,6 +45,9 @@ android {
     }
 }
 
+// What the phone tells never changes once it is here, which the compiler can't see in another module.
+composeCompiler { stabilityConfigurationFiles.add(layout.projectDirectory.file("stable.conf")) }
+
 // The phone app carries the release build.
 val releaseApk = configurations.create("releaseApk") { isCanBeResolved = false }
 androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->

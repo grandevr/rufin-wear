@@ -1,12 +1,11 @@
 ### New
 
-- **Listen without your phone.** Save albums, playlists and songs to your watch, with their lyrics, and play them through your Bluetooth headphones. It works with Navidrome and other Subsonic servers.
-- **On this watch.** Your saved music is in the library, and is offered when your phone is out of reach.
-- **Add to playlist.** Save the current song to one of your playlists from the playback menu.
-- **Edit the queue.** Swipe a song to the left to remove it, with a few seconds to undo. A shorter swipe also lets you move it up. Hold a song for more.
-- **Recently played.** The top of the library shows the last things you played, as listed by Rufin.
+This version is about speed and battery. Everything looks and works as before.
 
-To set it up, open Rufin Wear on your phone and sign in under **Listen without your phone**. You need to do this once.
+- **Covers and lists show sooner.** Covers arrive several at a time and stay on your watch, and lists you opened before appear at once.
+- **Less work for your watch.** The app starts with less effort and redraws only what changed.
+- **Less work for your phone.** Rufin Wear asks Rufin for less and sends less over Bluetooth.
+- **A lighter tile.** The player tile looks for news when you open it or when the song ends, rather than every minute.
 
 Update both apps: the phone app first, then let it update the watch.
 

@@ -18,6 +18,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -37,6 +38,7 @@ import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
+import dev.rufinwear.wear.Remote
 import dev.rufinwear.wear.RemoteModel
 import dev.rufinwear.wear.Trouble
 import dev.rufinwear.wear.told
@@ -46,12 +48,16 @@ import kotlinx.coroutines.launch
 @Composable
 fun rememberCover(model: RemoteModel, key: String?, size: Dp): State<ImageBitmap?> {
     val pixels = with(LocalDensity.current) { size.roundToPx() }
-    return produceState<ImageBitmap?>(null, key, pixels) { value = key?.let { model.cover(it, pixels) } }
+    // One that was shown before is there from the first frame on.
+    return produceState(key?.let { model.coverAtHand(it, pixels) }, key, pixels) { value = key?.let { model.cover(it, pixels) } }
 }
+
+/** A cover with the color it gives the screens. */
+class Backing(val image: ImageBitmap, val seed: Color?)
 
 /** The cover behind the player: nothing at first, then a coarse one that comes fast, then the one of [size]. */
 @Composable
-fun rememberBackdrop(model: RemoteModel, key: String?, size: Dp, prepare: Any?): State<ImageBitmap?> {
+fun rememberBackdrop(model: RemoteModel, key: String?, size: Dp, prepare: Any?): State<Backing?> {
     val density = LocalDensity.current
     val fine = with(density) { size.roundToPx() }
     val coarse = with(density) { COARSE.roundToPx() }
@@ -61,13 +67,15 @@ fun rememberBackdrop(model: RemoteModel, key: String?, size: Dp, prepare: Any?):
         delay(SETTLED)
         model.prepareNext(coarse, fine)
     }
-    return produceState<ImageBitmap?>(null, key, fine) {
-        value = key?.let { model.coverAtHand(it, fine) ?: model.coverAtHand(it, coarse) }
-        if (key == null) return@produceState
-        val first = launch { model.cover(key, coarse)?.let { if (value == null) value = it } }
+    return produceState<Backing?>(null, key, fine) {
+        if (key == null) { value = null; return@produceState }
+        val atHand = model.coverAtHand(key, fine) ?: model.coverAtHand(key, coarse)
+        val seed = model.seedAtHand(key)
+        value = if (atHand != null && seed != null) Backing(atHand, seed.color) else null
+        val first = launch { model.cover(key, coarse)?.let { val backing = Backing(it, model.seed(key, it)); if (value == null) value = backing } }
         val cover = model.cover(key, fine)
         first.join()
-        if (cover != null) value = cover
+        if (cover != null && cover !== value?.image) value = Backing(cover, model.seed(key, cover))
     }
 }
 
@@ -112,6 +120,21 @@ fun TransformingLazyColumnItemScope.ListRow(
     secondaryLabel = subtitle.takeIf { it.isNotEmpty() }?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
     label = { Text(title, maxLines = if (subtitle.isEmpty()) 2 else 1, overflow = TextOverflow.Ellipsis) },
 )
+
+/**
+ * Where the song is, told once a second as the second changes, and not at all while it stands or the screen is dimmed:
+ * each time is drawn. It is to be read as far down as it is shown.
+ */
+@Composable
+fun rememberPosition(model: RemoteModel, remote: Remote, ambient: Boolean = false): State<Long> =
+    produceState(remote.position(model.clock()), remote, ambient) {
+        while (true) {
+            val at = remote.position(model.clock())
+            value = at
+            if (ambient || !remote.sings || remote.playback.run { durationMs <= 0 || at >= durationMs }) break
+            delay(1_000 - at % 1_000 + 5)
+        }
+    }
 
 @Composable
 fun Busy() = Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }

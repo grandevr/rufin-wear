@@ -97,6 +97,7 @@ class Saver(private val link: PhoneLink, private val saved: Saved, private val q
         direct = null
         running = true
         try {
+            saved.ready()
             while (true) {
                 val contents = saved.contents.value
                 val list = contents.unread
@@ -203,7 +204,7 @@ class Saver(private val link: PhoneLink, private val saved: Saved, private val q
                     if (read < 0) break
                     to.write(buffer, 0, read)
                     size += read
-                    if (total > 0) progress.value = Saving(song.title, size.toFloat() / total)
+                    if (total > 0) progress.value = Saving(song.title, (size * 100 / total) / 100f)
                 }
                 return size > 0
             } }

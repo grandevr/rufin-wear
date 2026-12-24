@@ -1,5 +1,6 @@
 package dev.rufinwear.wear
 
+import android.os.SystemClock
 import androidx.concurrent.futures.CallbackToFutureAdapter
 import androidx.wear.protolayout.DeviceParametersBuilders.DeviceParameters
 import androidx.wear.protolayout.DimensionBuilders.expand
@@ -20,6 +21,7 @@ import androidx.wear.protolayout.material3.textEdgeButton
 import androidx.wear.protolayout.modifiers.LayoutModifier
 import androidx.wear.protolayout.modifiers.contentDescription
 import androidx.wear.protolayout.types.layoutString
+import androidx.wear.tiles.EventBuilders
 import androidx.wear.tiles.RequestBuilders
 import androidx.wear.tiles.TileBuilders.Tile
 import androidx.wear.tiles.TileService
@@ -46,10 +48,25 @@ class PlayerTile : TileService() {
     override fun onTileRequest(request: RequestBuilders.TileRequest): ListenableFuture<Tile> = CallbackToFutureAdapter.getFuture { answer ->
         scope.launch {
             val (playback, trouble) = load(link, pressed(request.currentState.lastClickableId))
-            answer.set(Tile.Builder().setResourcesVersion(RESOURCES).setFreshnessIntervalMillis(FRESH)
+            answeredAt = SystemClock.elapsedRealtime()
+            answer.set(Tile.Builder().setResourcesVersion(RESOURCES).setFreshnessIntervalMillis(freshFor(playback))
                 .setTileTimeline(Timeline.fromLayoutElement(layout(request.deviceConfiguration, playback, trouble))).build())
         }
         "tile"
+    }
+
+    /** Every look at the phone wakes both, so it is asked again when the song ends, or when the tile comes into view. */
+    internal fun freshFor(playback: Playback?): Long = when {
+        playback == null -> FRESH
+        playback.status != Status.Playing || playback.loading -> if (playback.loading) FRESH else STANDS
+        playback.durationMs <= 0 -> LONGEST
+        else -> (playback.durationMs - playback.positionMs + 1_000).coerceIn(FRESH, LONGEST)
+    }
+
+    @Deprecated("Tiles tells it later with its successor, which is too late to look at the phone.")
+    override fun onTileEnterEvent(requestParams: EventBuilders.TileEnterEvent) {
+        // The system may have asked for it just now by itself.
+        if (SystemClock.elapsedRealtime() - answeredAt > JUST_NOW) getUpdater(this).requestUpdate(PlayerTile::class.java)
     }
 
     /** What plays after [button], or why that is not known. It always answers: a tile without one stays blank. */
@@ -108,6 +125,11 @@ class PlayerTile : TileService() {
     private companion object {
         const val RESOURCES = "1"
         const val FRESH = 60_000L
+        const val LONGEST = 180_000L
+        const val STANDS = 600_000L
+        const val JUST_NOW = 5_000L
+        /** Outlives the service, which the system ends after each answer. */
+        @Volatile var answeredAt = -JUST_NOW
         const val TOGGLE = "play"
         const val PAUSE = "pause"
         const val NEXT = "next"

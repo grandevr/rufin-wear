@@ -10,6 +10,7 @@ import android.content.ServiceConnection
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -132,7 +133,7 @@ class AndroidHost(private val context: Context) : Host {
         val picture = BitmapFactory.decodeByteArray(image, 0, image.size) ?: return null
         val scale = (size.toFloat() / maxOf(picture.width, picture.height)).coerceAtMost(1f)
         val small = picture.scale((picture.width * scale).roundToInt().coerceAtLeast(1), (picture.height * scale).roundToInt().coerceAtLeast(1))
-        return ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.JPEG, 82, it) }.toByteArray()
+        return ByteArrayOutputStream().also { small.compress(if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP, 82, it) }.toByteArray()
     }
 
     companion object {

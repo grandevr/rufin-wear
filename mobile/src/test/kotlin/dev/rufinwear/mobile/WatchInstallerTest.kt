@@ -74,4 +74,10 @@ class WatchInstallerTest {
         assertNull(alone.processMessage(ByteArray(31)))
         assertNull(alone.processMessage(null))
     }
+
+    @Test fun `an app the watch won't prepare is installed all the same`() {
+        val stubborn = object : Device() { override suspend fun prepare(at: Address) { done += "prepare"; throw IOException("not allowed") } }
+        assertEquals(Install.Done, run(stubborn, "192.168.1.20:37123"))
+        assertEquals(listOf("install 3 on 192.168.1.20:37123", "prepare"), done)
+    }
 }

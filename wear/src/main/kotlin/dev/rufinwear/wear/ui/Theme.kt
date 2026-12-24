@@ -2,6 +2,7 @@ package dev.rufinwear.wear.ui
 
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,8 +20,8 @@ private val Amber = Color(0xFFF6D9A8)
 
 /** Colors the app after what plays, as Rufin and most players do. */
 @Composable
-fun RemoteTheme(seed: Color?, content: @Composable () -> Unit) {
-    val color by animateColorAsState(seed ?: Amber, tween(600), label = "seed")
+fun RemoteTheme(seed: Color?, /** Off for what isn't in view: each step of the change draws all of it again. */ smooth: Boolean = true, content: @Composable () -> Unit) {
+    val color by animateColorAsState(seed ?: Amber, if (smooth) tween(600) else snap(), label = "seed")
     val hsv = remember(color) { FloatArray(3).also { android.graphics.Color.colorToHSV(color.toArgb(), it) } }
     fun tone(saturation: Float, value: Float, turn: Float = 0f) = Color.hsv((hsv[0] + turn).mod(360f), saturation, value)
     MaterialTheme(remember(color) {
