@@ -32,6 +32,9 @@ internal class StateTracker(private val client: RufinClient, private val host: H
     /** Until when Rufin is followed, unless a watch asks again. */
     @Volatile private var until = 0L
     private val outputChecks = Channel<Unit>(Channel.CONFLATED)
+    private val doubts = Channel<Unit>(Channel.CONFLATED)
+    /** When Rufin last told the playback. */
+    @Volatile private var heard = 0L
 
     /** Whether the phone plays through another device, whose volume is Rufin's to set. */
     val casting get() = known.value.state?.playback?.castingTo != null
@@ -108,6 +111,9 @@ internal class StateTracker(private val client: RufinClient, private val host: H
     @Synchronized
     fun releaseIfIdle() { if (job?.isActive != true) host.release() }
 
+    /** Something was asked of Rufin, which its stream should tell about in a moment. */
+    fun expectNews() { doubts.trySend(Unit) }
+
     fun outputChanged() { outputChecks.trySend(Unit) }
 
     suspend fun next(since: Long, waitMs: Long): Reply {
@@ -155,6 +161,7 @@ internal class StateTracker(private val client: RufinClient, private val host: H
         val connect = asked.await()
         val (offersOutputs, casting) = offered.await()
         val playback = client.get("/api/playback")
+        heard = now()
         // Rufin renews it twice a second, so asked in between it is a little old.
         update(true, rough = true) { it.with(playback).with(connect, Unit).copy(outputs = offersOutputs).let { s -> s.copy(playback = s.playback.copy(castingTo = casting)) } }
         started()
@@ -168,6 +175,7 @@ internal class StateTracker(private val client: RufinClient, private val host: H
                     delay(OUTPUT_PAUSE)
                 }
             },
+            launch { doubt() },
             launch { host.volume?.level?.collect { update { it } } },
         )
         launch {
@@ -179,11 +187,28 @@ internal class StateTracker(private val client: RufinClient, private val host: H
         }
     }
 
+    /**
+     * Asks for the playback when the stream should have told something and didn't: a while after a command, and when a
+     * song that plays has gone silent. Whatever holds the stream up, the watch is right again soon after.
+     */
+    private suspend fun doubt() {
+        while (true) {
+            val asked = withTimeoutOrNull(if (playing) SILENT else QUIET) { doubts.receive() } != null
+            val since = now()
+            if (asked) delay(ANSWERED)
+            if (if (asked) heard >= since else now() - heard < SILENT) continue
+            val playback = client.get("/api/playback")
+            // The stream was faster after all, and what was read may be from before that.
+            if (heard < since) update(true, rough = true) { it.with(playback) }
+        }
+    }
+
     /** Rufin tells the playback twice a second while it plays, and mostly only its position is new. That is read without the rest. */
     private suspend fun followPlayback() {
         var last: String? = null
         var checked = 0L
         client.events("/api/playback/events", "playback").collect { text ->
+            heard = now()
             val at = text.indexOf(POSITION)
             val end = (at + POSITION.length).let { from -> (from until text.length).firstOrNull { !text[it].isDigit() } ?: text.length }
             val position = if (at < 0 || text.lastIndexOf(POSITION) != at) null else text.substring(at + POSITION.length, end).toLongOrNull()
@@ -258,6 +283,11 @@ internal class StateTracker(private val client: RufinClient, private val host: H
         const val JUMP = 200L
         /** Within this Rufin notes a new position while a song plays; one that stands longer is stuck. */
         const val RENEWED = 800L
+        /** How long a playing song's stream may say nothing, and how often a paused one is looked at. */
+        const val SILENT = 3_000L
+        const val QUIET = 15_000L
+        /** Within this a command shows in the stream. */
+        const val ANSWERED = 700L
         const val QUEUE_WAIT = 1_500L
         const val OUTPUT_PAUSE = 2_000L
     }

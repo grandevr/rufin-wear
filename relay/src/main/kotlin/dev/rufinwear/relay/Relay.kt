@@ -70,9 +70,9 @@ class Relay(private val client: RufinClient, private val host: Host, private val
         when (request) {
             is Request.Watch -> tracker.next(request.since, request.waitMs)
             // One after another there: two quick taps on play would otherwise both see it paused.
-            is Request.Do -> done { if (request.peer == null) onPhone(request.command) else peers.withLock { onPeer(request.peer!!, request.command) } }
+            is Request.Do -> done { if (request.peer == null) { onPhone(request.command); tracker.expectNews() } else peers.withLock { onPeer(request.peer!!, request.command) } }
             is Request.Browse -> browse(request)
-            is Request.Play -> done { play(request) }
+            is Request.Play -> done { play(request); tracker.expectNews() }
             is Request.Queue -> queue(request.limit)
             is Request.Art -> Reply.Image(cover(request.key, request.size).await().getOrThrow())
             is Request.Arts -> arts(request)
