@@ -1,9 +1,6 @@
-### New
+### Fixed
 
-- **Update checks.** The phone app tells you when a new version is out and helps you update both apps.
-- **Swipes on the player.** Up opens the queue, left the lyrics, right your library, and down the playback menu. You can change all but right in Settings.
-- **Seek preview.** The ring shows where you'll land, and spins while a song loads.
-- **Tidier playback menu.** Its buttons no longer overlap, and they skip as far as holding next does.
+- The player no longer blinks black when you swipe back to it from the queue or the playback menu.
 
 ### Coming from 0.5.0 or earlier
 
