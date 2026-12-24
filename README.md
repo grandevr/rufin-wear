@@ -10,7 +10,7 @@ Control [Rufin](https://github.com/rufin-app/rufin) from your Wear OS watch.
 - Follow the lyrics, line by line or word by word
 - Browse your playlists and library, or search, and play what you pick on your phone
 - Control the other devices in your Rufin Connect profile, or move their music to your phone
-- Open the queue, mark favorites, and set shuffle, repeat or a sleep timer
+- Change the queue, save the current song to a playlist, mark favorites, and set shuffle, repeat or a sleep timer
 - Start your favorite albums and playlists with one tap from a tile
 - Add a tile with the playback buttons next to your watch face
 
@@ -47,6 +47,10 @@ On the player, swipe to get around:
 - The volume button opens a bar along the edge. Drag or tap it, or turn the crown.
 - In **Settings** you can choose which buttons the player shows. Lyrics and queue start off, as a swipe opens them.
 - Swipe down to leave the queue, or up to leave the playback menu, once you reach the end of the list.
+- In the queue, swipe a song to the left to remove it. You have a few seconds to undo. A shorter swipe shows two buttons: remove it, or move it up.
+- Hold a song in the queue for more, such as playing it next.
+- To save the current song, open the playback menu and tap **Add to playlist**.
+- The top of the library shows what you played last. It comes from **Recently played** on Rufin's Home page, so it disappears if you hide that there.
 - To close the app, press your watch's back button. To return from the library or the lyrics, swipe the other way.
 - Drag along the ring around the play button to move through the song. A lighter arc shows where you'll land.
 - The ring spins while a song is loading.

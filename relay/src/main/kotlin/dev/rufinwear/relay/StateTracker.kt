@@ -30,6 +30,13 @@ internal class StateTracker(private val client: RufinClient, private val host: H
     /** Whether the phone plays through another device, whose volume is Rufin's to set. */
     val casting get() = known.value.state?.playback?.castingTo != null
 
+    val queueRevision get() = known.value.state?.playback?.queueRevision
+
+    /** Waits for a queue other than the one of [revision]: Rufin says yes to a change before it makes it. */
+    suspend fun awaitQueue(revision: Long?) {
+        withTimeoutOrNull(QUEUE_WAIT) { known.first { it.state != null && it.state.playback.queueRevision != revision } }
+    }
+
     val playing get() = known.value.state?.playback?.status == Status.Playing
 
     /** Devices that pause for a moment, only to be read. */
@@ -198,6 +205,7 @@ internal class StateTracker(private val client: RufinClient, private val host: H
         const val FIRST_WAIT = 9_000L
         const val MAX_WAIT = 20_000L
         const val JUMP = 1_500L
+        const val QUEUE_WAIT = 1_500L
         const val OUTPUT_PAUSE = 2_000L
     }
 }

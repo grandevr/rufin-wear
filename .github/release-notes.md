@@ -1,9 +1,10 @@
 ### New
 
-- **Song time on the player.** It shows where the song is and how long it is.
-- **Volume bar.** A new button opens a curved bar you can drag or tap.
-- **Your choice of buttons.** Turn each player button on or off in Settings. Lyrics and queue start off.
-- **Faster queue.** Once opened, it shows right away the next time.
+- **Add to playlist.** Save the current song to one of your playlists from the playback menu.
+- **Edit the queue.** Swipe a song to the left to remove it, with a few seconds to undo. A shorter swipe also lets you move it up. Hold a song for more.
+- **Recently played.** The top of the library shows the last things you played, as listed by Rufin.
+
+Update both apps: the phone app first, then let it update the watch.
 
 ### Coming from 0.5.0 or earlier
 

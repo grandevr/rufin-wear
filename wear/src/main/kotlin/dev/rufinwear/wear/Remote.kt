@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.LruCache
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
@@ -13,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import dev.rufinwear.protocol.Command
 import dev.rufinwear.protocol.LyricsState
 import dev.rufinwear.protocol.Mode
+import dev.rufinwear.protocol.Node
 import dev.rufinwear.protocol.Output
 import dev.rufinwear.protocol.Peer
 import dev.rufinwear.protocol.Playable
@@ -88,7 +90,27 @@ data class Order(val revision: Long, val total: Int, val shuffle: Boolean)
 
 val Playback.order get() = Order(queueRevision, queueTotal, shuffle)
 
-data class Queued(val order: Order?, val rows: Reply.QueueRows)
+/** [edited] while it shows a change that Rufin has not made yet. */
+data class Queued(val order: Order?, val rows: Reply.QueueRows, val edited: Boolean = false)
+
+/** The queue with the row at [index] taken out. */
+fun Reply.QueueRows.without(index: Int): Reply.QueueRows {
+    val position = first + index
+    return copy(rows = rows.filterIndexed { at, _ -> at != index }, current = current?.let { if (position < it) it - 1 else it }, total = total - 1)
+}
+
+/** The queue with the row at [from] put where the one at [to] is. */
+fun Reply.QueueRows.moved(from: Int, to: Int): Reply.QueueRows {
+    val (old, new) = first + from to first + to
+    val now = current?.let { if (it == old) new else if (old < it && new >= it) it - 1 else if (old > it && new <= it) it + 1 else it }
+    return copy(rows = rows.toMutableList().apply { add(to, removeAt(from)) }, current = now)
+}
+
+/** Keys that stay with a song when others around it move, also for a song that is in the queue twice. */
+private fun List<Row>.keyed(): List<Row> {
+    val seen = HashMap<String?, Int>()
+    return map { row -> row.copy(key = "${seen.merge(row.uri, 1, Int::plus)} ${row.uri ?: row.key}") }
+}
 
 data class Song(val peer: String?, val uri: String?, val title: String)
 
@@ -308,18 +330,116 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
         }
     }
 
+    /** How many changes of the queue are on their way, and how many there were. */
+    private var editing by mutableIntStateOf(0)
+    private var edits = 0
+    private val editOrder = Mutex()
+
+    /** The row that was swiped away and can still be brought back. */
+    var removing by mutableStateOf<String?>(null)
+        private set
+    private var removal: Job? = null
+
+    /** Takes the row [key] out of the queue, unless [keepInQueue] comes soon. */
+    fun removeFromQueue(key: String) {
+        if (removing == key) return
+        finishRemoval()
+        removing = key
+        removal = viewModelScope.launch { delay(UNDO); finishRemoval() }
+    }
+
+    fun keepInQueue(key: String) {
+        if (removing != key) return
+        removal?.cancel()
+        removing = null
+    }
+
+    fun finishRemoval() {
+        val key = removing ?: return
+        removal?.cancel()
+        removing = null
+        editQueue(key) { queue, index ->
+            queue.without(index) to Command.QueueRemove(queue.first + index, queue.rows[index].uri.orEmpty())
+        }
+    }
+
+    /** Moves the row [key] by [steps] places, down when positive. */
+    fun moveInQueue(key: String, steps: Int) = editQueue(key) { queue, index -> queue.move(index, index + steps) }
+
+    /** Moves the row [key] to right after the song that plays. */
+    fun playNextInQueue(key: String) = editQueue(key, "Plays next") { queue, index ->
+        val current = (queue.current ?: return@editQueue null) - queue.first
+        queue.move(index, if (index < current) current else current + 1)
+    }
+
+    private fun Reply.QueueRows.move(from: Int, to: Int): Pair<Reply.QueueRows, Command>? {
+        if (to == from || to !in rows.indices) return null
+        val before = first + if (to > from) to + 1 else to
+        return moved(from, to) to Command.QueueMove(first + from, rows[from].uri.orEmpty(), before.takeIf { it < total })
+    }
+
+    /** Shows a change of the queue at once and then has Rufin make it. Each finds the queue as the one before left it. */
+    private fun editQueue(key: String, done: String? = null, change: (Reply.QueueRows, Int) -> Pair<Reply.QueueRows, Command>?) {
+        val before = queued ?: return
+        val playing = remote.value.state?.playback
+        val rows = if (before.edited || before.order != playing?.order) before.rows else before.rows.copy(current = playing?.queuePosition ?: before.rows.current)
+        val index = rows.rows.indexOfFirst { it.key == key }.takeIf { it >= 0 } ?: return
+        val (after, command) = change(rows, index) ?: return
+        queued = Queued(before.order, after, edited = true)
+        editing++
+        edits++
+        viewModelScope.launch {
+            try {
+                editOrder.withLock { link.get(Request.Do(command)) }
+                done?.let(notices::trySend)
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                notices.trySend(failure.trouble().line())
+            }
+            if (--editing > 0) return@launch
+            // What Rufin made of it, with the state first: the queue is shown by the order the state tells.
+            read(Request.Watch())
+            repeat(QUEUE_TRIES) {
+                if (editing > 0) return@launch
+                try { return@launch readQueue() } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
+                    // Until there is an answer the change shows as made, which it may not be.
+                    delay(RETRY)
+                }
+            }
+        }
+    }
+
+    /** What was played last, for the top of the library. */
+    var recent by mutableStateOf<List<Row>>(emptyList())
+        private set
+
+    suspend fun readRecent() {
+        try { recent = (link.get(Request.Browse(Node.Recent, limit = RECENT)) as Reply.Page).rows } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+        }
+    }
+
+    fun addToPlaylist(id: Long, name: String, uri: String) = act {
+        val added = (link.get(Request.AddToPlaylist(id, uri)) as Reply.Added).count
+        notices.trySend(if (added > 0) "Added to $name" else "Already in $name")
+    }
+
     suspend fun readQueue() {
         queueOpened = true
         // One at a time, so an older answer never lands on a newer one.
         queueReads.withLock {
             val order = remote.value.state?.playback?.order
-            queued = Queued(order, link.get(Request.Queue()) as Reply.QueueRows)
+            val editsBefore = edits
+            val rows = link.get(Request.Queue()) as Reply.QueueRows
+            // One read while the queue was being changed may be from before that. The last change reads it again.
+            if (editing == 0 && edits == editsBefore) queued = Queued(order, rows.copy(rows = rows.rows.keyed()))
         }
     }
 
     /** Keeps a queue that was opened before up to date, shown or not, so it is right the next time. */
     private suspend fun keepQueue() = remote.map { it.state?.playback?.run { order to queuePosition } }.distinctUntilChanged().collectLatest {
-        if (!queueOpened) return@collectLatest
+        if (!queueOpened || editing > 0) return@collectLatest
         try { readQueue() } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
         }
@@ -378,12 +498,19 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
         const val LYRICS_AGAIN = 500L
         const val RETRY = 2_000L
         const val COVER_TRIES = 3
+        const val QUEUE_TRIES = 15
         /** The tracks before, now and after. */
         const val NEAR = 3
         const val AMBIENT_PAUSE = 20_000L
         const val CONFIRM = 1_500L
         const val BEFORE_END = 2_000L
         const val VOLUME_SETTLES = 1_200L
+
+        /** How long a song that was swiped away can be brought back. */
+        const val UNDO = 3_500L
+
+        /** As many covers as fit side by side. */
+        const val RECENT = 3
 
         /** Where the volume of a device that has not said its own starts: low, so nobody is startled. */
         const val PEER_START = 0.2f

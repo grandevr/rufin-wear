@@ -44,6 +44,9 @@ sealed interface Request {
     @Serializable data class Queue(val limit: Int = 100) : Request
     @Serializable data class Art(val key: String, val size: Int) : Request
 
+    /** Adds the track [uri] to the playlist [playlist], unless it is in there. Answers [Reply.Added]. */
+    @Serializable data class AddToPlaylist(val playlist: Long, val uri: String) : Request
+
     /** Puts the phone in charge of what [peer] plays: the queue comes to the phone, and the sound stays there. */
     @Serializable data class TakeOver(val peer: String) : Request
 
@@ -79,6 +82,12 @@ sealed interface Command {
     @Serializable data class Favorite(val uri: String, val on: Boolean) : Command
     @Serializable data class Jump(val position: Int) : Command
 
+    /** Takes the track [uri] out of the queue. It has to be at [position] still, or nothing happens. */
+    @Serializable data class QueueRemove(val position: Int, val uri: String) : Command
+
+    /** Puts the track [uri], which has to be at [position] still, in front of the one at [before], or last without it. */
+    @Serializable data class QueueMove(val position: Int, val uri: String, val before: Int?) : Command
+
     /** Pauses after [minutes]; zero turns the timer off. */
     @Serializable data class Sleep(val minutes: Int) : Command
 }
@@ -101,6 +110,12 @@ sealed interface Node {
     @Serializable data class Genre(val id: Long) : Node
     @Serializable data class Playlist(val id: Long) : Node
     @Serializable data class SmartPlaylist(val id: Long) : Node
+
+    /** What was played last, as Rufin's Home lists it; empty when Rufin's Home doesn't show that. */
+    @Serializable data object Recent : Node
+
+    /** The playlists that take the track [uri]. */
+    @Serializable data class AddTo(val uri: String) : Node
 
     /** What a search finds; the text is [Request.Browse.query]. */
     @Serializable data object Search : Node
@@ -226,6 +241,9 @@ sealed interface Reply {
     @Serializable class Image(@ByteString val bytes: ByteArray) : Reply
     @Serializable data class Outputs(val outputs: List<Output>) : Reply
     @Serializable data object Done : Reply
+
+    /** [count] is 0 when the playlist had the track already. */
+    @Serializable data class Added(val count: Int) : Reply
 
     /** [uri] is the track the lyrics belong to, and [credit] says who gave them. */
     @Serializable data class Lyrics(val state: LyricsState, val lines: List<LyricLine> = emptyList(), val uri: String? = null, val credit: String = "") : Reply
