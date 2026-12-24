@@ -50,9 +50,8 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * The volume as a half circle along the right edge, from nothing at the bottom to all of it at the top. A finger
- * drags along it or taps it; the crown and the two buttons step. It is on the right, away from where the system's
- * swipe back starts.
+ * The volume as a half circle over the top, from nothing at the left to all of it at the right. A finger drags along
+ * it or taps it; the crown and the two buttons step. A swipe back still works from the lower half.
  */
 @Composable
 fun VolumeScreen(model: RemoteModel, remote: Remote) {
@@ -78,15 +77,15 @@ fun VolumeScreen(model: RemoteModel, remote: Remote) {
                 val width = 12.dp.toPx()
                 val radius = size.minDimension / 2 - width
                 val corner = Offset(center.x - radius, center.y - radius)
-                fun arc(color: Color, share: Float) = drawArc(color, 90f, -180f * share, false, corner, Size(radius * 2, radius * 2), style = Stroke(width, cap = StrokeCap.Round))
+                fun arc(color: Color, share: Float) = drawArc(color, 180f, 180f * share, false, corner, Size(radius * 2, radius * 2), style = Stroke(width, cap = StrokeCap.Round))
                 arc(track, 1f)
                 if (volume != null) {
                     if (volume > 0f) arc(full, volume)
-                    val angle = (PI / 2 - PI * volume).toFloat()
+                    val angle = (PI * (1 + volume)).toFloat()
                     drawCircle(Color.White, width * 0.7f, Offset(center.x + radius * cos(angle), center.y + radius * sin(angle)))
                 }
             }
-            Column(Modifier.padding(horizontal = 34.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+            Column(Modifier.padding(start = 34.dp, top = 24.dp, end = 34.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
                 Text(peer?.name ?: "Volume", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(if (fixed) "Fixed volume" else volume?.let { "${Math.round(it * 100)}%" } ?: "–", style = if (fixed) MaterialTheme.typography.titleMedium else MaterialTheme.typography.numeralSmall)
                 if (!fixed) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -100,7 +99,7 @@ fun VolumeScreen(model: RemoteModel, remote: Remote) {
     }
 }
 
-/** Takes a tap or a drag near the right half of the edge and tells the level there, from 0 to 1. */
+/** Takes a tap or a drag near the upper half of the edge and tells the level there, from 0 to 1. */
 @Composable
 private fun Modifier.arcInput(enabled: Boolean, set: (Float) -> Unit): Modifier {
     val choose by rememberUpdatedState(set)
@@ -111,7 +110,8 @@ private fun Modifier.arcInput(enabled: Boolean, set: (Float) -> Unit): Modifier 
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             val middle = Offset(size.width / 2f, size.height / 2f)
             val start = down.position - middle
-            if (start.x < 0 || start.getDistance() < size.width / 2f * INNER) return@awaitEachGesture
+            // A little under the ends still counts, so that nothing and all of it are easy to hit.
+            if (start.y > UNDER.toPx() || start.getDistance() < size.width / 2f * INNER) return@awaitEachGesture
             // Neither the screen's swipe back nor the system's may take the finger from here.
             view.parent?.requestDisallowInterceptTouchEvent(true)
             down.consume()
@@ -123,15 +123,17 @@ private fun Modifier.arcInput(enabled: Boolean, set: (Float) -> Unit): Modifier 
                 if (!change.pressed) break
                 val finger = change.position - middle
                 // Past an end it stays at that end.
-                val next = if (finger.x < 0) { if (finger.y < 0) 1f else 0f } else level(finger)
+                val next = level(finger)
                 if (next != level) { level = next; choose(level) }
             }
         }
     }
 }
 
-/** The level at a point right of the middle: 0 straight below it, 1 straight above. */
-private fun level(from: Offset): Float = (1 - atan2(from.x, -from.y) / PI).toFloat().coerceIn(0f, 1f)
+/** The level at a point: 0 left of the middle, 1 right of it. Under the middle it is that of the nearer end. */
+private fun level(from: Offset): Float =
+    if (from.y > 0) { if (from.x < 0) 0f else 1f } else (0.5 + atan2(from.x, -from.y) / PI).toFloat().coerceIn(0f, 1f)
 
 /** How far out from the middle, of the way to the edge, a finger is taken to mean the bar. */
 private const val INNER = 0.66f
+private val UNDER = 14.dp

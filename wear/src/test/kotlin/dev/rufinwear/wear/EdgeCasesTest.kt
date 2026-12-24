@@ -6,6 +6,7 @@ import android.graphics.Color
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
 import kotlin.math.PI
@@ -379,16 +380,18 @@ class EdgeCasesTest {
         fun volume() = model.now.value.playback.volume!!
         java.io.File("build/screens").mkdirs()
         picture().let { java.io.File("build/screens/volume-bar-228.png").outputStream().use { out -> Bitmap.createBitmap(it, 456, 456, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out) } }
-        swipe { click(Offset(right - 14f, centerY)) }
-        assertEquals("the middle of the bar is half", 0.5f, volume(), 0.02f)
-        // Along the edge from the middle to near the top, which leans to the right and must not go back.
-        swipe {
+        swipe { click(Offset(centerX, top + 14f)) }
+        assertEquals("the top of the bar is half", 0.5f, volume(), 0.02f)
+        // A point on the bar, by how far along it is from its left end.
+        fun TouchInjectionScope.on(share: Double): Offset {
             val radius = width / 2f - 14f
-            fun on(share: Double) = Offset(centerX + radius * sin(PI * share).toFloat(), centerY + radius * cos(PI * share).toFloat())
-            down(on(0.5)); for (step in 1..10) moveTo(on(0.5 + step * 0.04)); up()
+            return Offset(centerX - radius * cos(PI * share).toFloat(), centerY - radius * sin(PI * share).toFloat())
         }
+        swipe { down(on(0.5)); for (step in 1..10) moveTo(on(0.5 + step * 0.04)); up() }
         assertEquals(0.9f, volume(), 0.02f)
-        swipe { down(Offset(centerX + 4f, bottom - 12f)); moveTo(Offset(centerX - 60f, bottom - 30f)); up() }
+        swipe { click(Offset(centerX, bottom - 14f)) }
+        assertEquals("the lower half isn't the bar", 0.9f, volume(), 0.02f)
+        swipe { down(on(0.2)); moveTo(Offset(left + 40f, centerY + 80f)); up() }
         assertEquals("past the end stays there", 0f, volume(), 0.02f)
         ui.waitUntil(5_000) { Thread.sleep(20); phone.asked.any { ((it as? Request.Do)?.command as? Command.Volume)?.value == 0f } }
         assertEquals(1, ui.onAllNodes(hasContentDescription("Volume bar")).fetchSemanticsNodes().size)
