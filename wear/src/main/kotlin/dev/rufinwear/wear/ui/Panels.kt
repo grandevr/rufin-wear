@@ -184,9 +184,9 @@ fun SettingsScreen(settings: Settings) = ListScreen { spec ->
     item { ListHeader(Modifier.transformedHeight(this, spec)) { Text("Settings") } }
     item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("Swipes on the player") } }
     item { SwipeRow("Swipe up", settings.swipeUp, spec) { settings.swipeUp = it } }
-    item { SwipeRow("Swipe left", settings.swipeLeft, spec) { settings.swipeLeft = it } }
+    item { SwipeRow("Swipe right", settings.swipeRight, spec) { settings.swipeRight = it } }
     item { SwipeRow("Swipe down", settings.swipeDown, spec) { settings.swipeDown = it } }
-    item { Note("Tap one to change it. Swiping right always opens the library.") }
+    item { Note("Tap one to change it. Swiping left always opens the library.") }
     item {
         ListRow("Hide swipe icons", { settings.hideIcons = !settings.hideIcons }, spec, if (settings.hideIcons) "On" else "Off", selected = settings.hideIcons) {
             Icon(Icons.Rounded.VisibilityOff, null, Modifier.size(24.dp))

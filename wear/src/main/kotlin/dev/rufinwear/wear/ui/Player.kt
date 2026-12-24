@@ -168,7 +168,7 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
                 color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             // Along the round edge, so four fit.
             val settings = model.settings
-            val swiped = if (settings.hideIcons) setOf(settings.swipeUp, settings.swipeLeft, settings.swipeDown) else emptySet()
+            val swiped = if (settings.hideIcons) setOf(settings.swipeUp, settings.swipeRight, settings.swipeDown) else emptySet()
             val ways = buildList<@Composable (Modifier) -> Unit> {
                 if (Swipe.Devices !in swiped) add { Way(Icons.Rounded.Devices, "Devices", it, peer != null || playback.castingTo != null, actions.devices) }
                 if (Swipe.Lyrics !in swiped) add { Way(Icons.Rounded.Lyrics, "Lyrics", it, onClick = actions.lyrics) }
