@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,10 +55,12 @@ import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.Wearable
 import dev.rufinwear.protocol.Wire
 import dev.rufinwear.relay.Approval
+import dev.rufinwear.relay.MusicTrouble
 import dev.rufinwear.relay.NotSignedIn
 import dev.rufinwear.relay.Unreachable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
 /** What stands between the watch and Rufin, in the order it is dealt with. */
@@ -164,6 +169,13 @@ private fun Screen(app: App, openRufin: () -> Unit, open: (Intent) -> Unit) {
             }
         }
     }
+    var music by remember { mutableStateOf<Music>(Music.Unknown) }
+    var signing by remember { mutableStateOf<SigningIn>(SigningIn.Idle) }
+    val scope = rememberCoroutineScope()
+    val ready = setup is Setup.Ready
+    LaunchedEffect(owner, ready) {
+        if (ready) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { music = findMusic(app) }
+    }
     val update by app.updates.progress.collectAsState()
     LaunchedEffect(owner) { owner.repeatOnLifecycle(Lifecycle.State.STARTED) { app.updates.checkIfDue() } }
     // Once by itself; the button is there for when it was dismissed.
@@ -172,7 +184,17 @@ private fun Screen(app: App, openRufin: () -> Unit, open: (Intent) -> Unit) {
         port = typed.filter(Char::isDigit).take(5)
         port.toIntOrNull()?.takeIf { it in 1..65535 }?.let { app.store.port = it; round++ }
     }, openRufin, app.installer.progress.collectAsState().value, app.installer::start,
-        app.updates.version, update) {
+        app.updates.version, update, music, signing, onSignIn = { address, user, password ->
+            val source = (music as? Music.SignedOut)?.id
+            if (source != null && signing != SigningIn.Working) {
+                signing = SigningIn.Working
+                scope.launch {
+                    signing = try { app.music.signIn(source, address, user, password); music = findMusic(app); SigningIn.Idle } catch (failure: MusicTrouble) {
+                        SigningIn.Failed(failure.message.orEmpty().ifEmpty { "Nothing answers at that address. Check it, and that your phone can reach it." })
+                    }
+                }
+            }
+        }, onSignOut = { app.music.signOut(); scope.launch { music = findMusic(app) } }) {
         when (val now = update) {
             is Update.Available -> if (now.release.app != null) app.updates.load(now.release) else open(Intent(Intent.ACTION_VIEW, Uri.parse(Updates.PAGE)))
             is Update.Loaded -> open(app.updates.install(now))
@@ -184,7 +206,8 @@ private fun Screen(app: App, openRufin: () -> Unit, open: (Intent) -> Unit) {
 @Composable
 fun SetupScreen(setup: Setup, watch: Watch, port: String, onPort: (String) -> Unit, openRufin: () -> Unit,
     install: Install = Install.Idle, onInstall: (code: String, address: String) -> Unit = { _, _ -> },
-    version: String = "", update: Update = Update.Unchecked, onUpdate: () -> Unit = {}) {
+    version: String = "", update: Update = Update.Unchecked, music: Music = Music.Unknown, signing: SigningIn = SigningIn.Idle,
+    onSignIn: (address: String, user: String, password: String) -> Unit = { _, _, _ -> }, onSignOut: () -> Unit = {}, onUpdate: () -> Unit = {}) {
     val waiting = update is Update.Available || update is Update.Loading || update is Update.Loaded
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
@@ -215,9 +238,67 @@ fun SetupScreen(setup: Setup, watch: Watch, port: String, onPort: (String) -> Un
                 is Watch.WithoutApp -> Step("Rufin Wear isn't on your watch yet", "${watch.name} is connected. Install the watch app below. This changes by itself once the app is there.")
                 Watch.None -> Step("No watch connected", "Check that your Wear OS watch is on, nearby and paired with this phone.")
             }
+            if (setup is Setup.Ready) MusicStep(music, signing, onSignIn, onSignOut)
             if (watch !is Watch.Checking) InstallStep(watch, waiting, install, onInstall)
             if (!waiting) UpdateStep(watch, version, update, onUpdate)
         }
+    }
+}
+
+/** The sign-in to the server the watch's own songs come from. Of use only for offline listening, so it stays small until it is opened. */
+sealed interface Music {
+    /** Rufin isn't ready, or has no music yet. */
+    data object Unknown : Music
+    data class Unsupported(val source: String) : Music
+    data class SignedOut(val id: String, val source: String, val address: String, val user: String) : Music
+    data class SignedIn(val source: String, val user: String) : Music
+}
+
+/** What the sign-in form is up to. */
+sealed interface SigningIn {
+    data object Idle : SigningIn
+    data object Working : SigningIn
+    data class Failed(val reason: String) : SigningIn
+}
+
+private suspend fun findMusic(app: App): Music = try {
+    val source = app.music.source()
+    val signIn = app.store.musicSignIn
+    when {
+        source == null -> Music.Unknown
+        !source.supported -> Music.Unsupported(source.name)
+        signIn?.source == source.id -> Music.SignedIn(source.name, signIn.user)
+        else -> Music.SignedOut(source.id, source.name, source.address, source.user)
+    }
+} catch (failure: Exception) {
+    if (failure is CancellationException) throw failure
+    Music.Unknown
+}
+
+@Composable
+private fun MusicStep(music: Music, signing: SigningIn, signIn: (address: String, user: String, password: String) -> Unit, signOut: () -> Unit) {
+    if (music == Music.Unknown) return
+    val title = "Listen without your phone"
+    if (music is Music.Unsupported) return Step(title, "Saving songs to your watch works with Navidrome and other Subsonic servers. Rufin plays from “${music.source}” now, which isn't one.")
+    if (music is Music.SignedIn) return Step(title, "Your watch can save songs from “${music.source}”, signed in as ${music.user}. On the watch, hold an album, playlist or song and choose Save to watch.") {
+        TextButton(signOut) { Text("Sign out") }
+    }
+    val found = music as Music.SignedOut
+    var opened by rememberSaveable { mutableStateOf(false) }
+    var address by rememberSaveable(found.address) { mutableStateOf(found.address) }
+    var user by rememberSaveable(found.user) { mutableStateOf(found.user) }
+    // Not saveable: it would be written to disk.
+    val password = remember { TextFieldState() }
+    Step(title, "Save songs to your watch and play them there through your headphones. For that, sign in to “${found.source}” once.") {
+        if (!opened) { Button({ opened = true }) { Text("Set up") }; return@Step }
+        val working = signing == SigningIn.Working
+        OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), enabled = !working, label = { Text("Server address") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+        OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), enabled = !working, label = { Text("Username") }, singleLine = true)
+        OutlinedSecureTextField(password, Modifier.fillMaxWidth(), enabled = !working, label = { Text("Password") },
+            supportingText = { Text("The password itself isn't stored.") })
+        if (signing is SigningIn.Failed) Text(signing.reason, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+        Button({ signIn(address, user, password.text.toString()) }, enabled = !working && address.isNotBlank() && user.isNotBlank() && password.text.isNotEmpty()) { Text(if (working) "Signing in…" else "Sign in") }
     }
 }
 

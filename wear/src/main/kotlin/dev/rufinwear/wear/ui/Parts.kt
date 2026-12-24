@@ -85,6 +85,12 @@ fun Cover(model: RemoteModel, key: String?, fallback: ImageVector, round: Boolea
     }
 }
 
+@Composable
+fun rowColors(selected: Boolean) = if (selected) ButtonDefaults.buttonColors(
+    containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    secondaryContentColor = MaterialTheme.colorScheme.onPrimaryContainer, iconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+) else ButtonDefaults.filledTonalButtonColors()
+
 /** A row of any list: a cover or an icon, a title, and what goes with it. */
 @Composable
 fun TransformingLazyColumnItemScope.ListRow(
@@ -101,10 +107,7 @@ fun TransformingLazyColumnItemScope.ListRow(
     onClick = onClick, onLongClick = onLongClick, onLongClickLabel = longClickLabel, enabled = enabled,
     modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
     transformation = SurfaceTransformation(spec),
-    colors = if (selected) ButtonDefaults.buttonColors(
-        containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        secondaryContentColor = MaterialTheme.colorScheme.onPrimaryContainer, iconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-    ) else ButtonDefaults.filledTonalButtonColors(),
+    colors = rowColors(selected),
     icon = { icon() },
     secondaryLabel = subtitle.takeIf { it.isNotEmpty() }?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
     label = { Text(title, maxLines = if (subtitle.isEmpty()) 2 else 1, overflow = TextOverflow.Ellipsis) },
@@ -115,12 +118,13 @@ fun Busy() = Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressInd
 
 /** What is wrong, in the middle of the screen, with the way out of it. */
 @Composable
-fun TroubleMessage(trouble: Trouble, openOnPhone: () -> Unit, retry: (() -> Unit)? = null) {
+fun TroubleMessage(trouble: Trouble, openOnPhone: () -> Unit, saved: (() -> Unit)? = null, retry: (() -> Unit)? = null) {
     val told = trouble.told()
     Column(Modifier.fillMaxSize().padding(horizontal = 26.dp), Arrangement.spacedBy(6.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         Text(told.title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
         Text(told.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         if (told.onPhone) CompactButton(openOnPhone) { Text("Open on phone") }
         else if (retry != null) CompactButton(retry) { Text("Try again") }
+        if (saved != null) CompactButton(saved) { Text("On this watch") }
     }
 }

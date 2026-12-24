@@ -84,7 +84,7 @@ class EdgeCasesTest {
     }
 
     private fun show(phone: Phone): RemoteModel {
-        val model = RemoteModel(phone, Settings(RuntimeEnvironment.getApplication()), Pins(RuntimeEnvironment.getApplication()))
+        val model = RemoteModel(phone, Settings(RuntimeEnvironment.getApplication()), Pins(RuntimeEnvironment.getApplication()), nothingSaved())
         scope.launch { model.follow(ambient) }
         ui.setContent { RemoteApp(model, false) }
         await("Song")
@@ -111,7 +111,7 @@ class EdgeCasesTest {
             }
         }
         show(phone); open("Genres"); await("First"); await("Second")
-        assertEquals(listOf(0, 25, 50), phone.asked.filterIsInstance<Request.Browse>().map { it.offset })
+        assertEquals(listOf(0, 25, 50), phone.asked.filterIsInstance<Request.Browse>().filter { it.node == Node.Genres }.map { it.offset })
     }
 
     @Test fun `the way back from an album leads to the same place, after a double tap too`() {

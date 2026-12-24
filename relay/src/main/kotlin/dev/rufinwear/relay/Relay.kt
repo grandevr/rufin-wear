@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonArray
@@ -46,16 +47,19 @@ interface Host {
 }
 
 /** Answers the watch's requests from Rufin's API. */
-class Relay(private val client: RufinClient, private val host: Host, scope: CoroutineScope) {
+class Relay(private val client: RufinClient, private val host: Host, scope: CoroutineScope, private val music: MusicServer? = null) {
     private val lyrics = Lyrics(client)
     private val tracker = StateTracker(client, host, scope)
     private val peers = Mutex()
+    private val queueEdits = Mutex()
+    @Volatile private var recentReadAt: Long? = null
     private val seek = PeerSeek(client, tracker) { peer, command, millis ->
         control(peer, buildJsonObject { put("command", command); millis?.let { put("millis", it) } })
     }
 
     suspend fun handle(request: Request): Reply = try {
-        tracker.keep()
+        // A song for the watch comes from the music server, so Rufin can sleep.
+        if (request !is Request.SongLink && request !is Request.SongPart) tracker.keep()
         when (request) {
             is Request.Watch -> tracker.next(request.since, request.waitMs)
             // One after another there: two quick taps on play would otherwise both see it paused.
@@ -64,6 +68,9 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
             is Request.Play -> done { play(request) }
             is Request.Queue -> queue(request.limit)
             is Request.Art -> art(request)
+            is Request.AddToPlaylist -> Reply.Added(client.post("/api/playlists/entries", buildJsonObject {
+                put("id", request.playlist); putJsonArray("uris") { add(request.uri) }; put("skip_duplicates", true)
+            }).long("added")?.toInt() ?: 0)
             is Request.ContinueHere -> done { peers.withLock {
                 client.post("/api/queue/history/restore", buildJsonObject { put("kind", "device"); put("peer", request.peer) })
             } }
@@ -72,11 +79,16 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
             is Request.SetOutput -> done { client.post("/api/outputs", choice(request.output)); tracker.outputChanged() }
             is Request.PlayOn -> done { peers.withLock { playOn(request) } }
             is Request.Lyrics -> request.peer?.let { lyrics.there(it) } ?: lyrics.here()
+            is Request.SongLink -> Reply.Link(server().link(request.uri, request.quality))
+            is Request.SongPart -> server().part(request.uri, request.quality, request.offset)
+            is Request.SongLyrics -> server().lyrics(request.uri)
         }
     } catch (failure: Throwable) {
         failure.rethrowCancellation()
         failed(failure, host)
     }
+
+    private fun server() = music ?: throw MusicTrouble(Problem.NoMusicServer)
 
     fun close() = tracker.stop()
 
@@ -104,11 +116,31 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
                 put("kind", "track"); put("uri", command.uri); put("favorite", command.on)
             })
             is Command.Jump -> client.post("/api/queue/activate", buildJsonObject { put("position", command.position) })
+            is Command.QueueRemove -> editQueue(command.position, command.uri) {
+                client.post("/api/queue/item", buildJsonObject { put("position", command.position) })
+            }
+            is Command.QueueMove -> editQueue(command.position, command.uri) {
+                client.post("/api/queue/reorder", buildJsonObject {
+                    putJsonArray("positions") { add(command.position) }; put("before", command.before)
+                })
+            }
             is Command.Sleep -> playback("sleep-timer") {
                 if (command.minutes <= 0) put("action", "off")
                 else { put("action", "start"); put("kind", "minutes"); put("value", command.minutes); put("finish_track", false) }
             }
         }
+    }
+
+    /**
+     * Rufin takes a place in the queue, and the queue may have changed since the watch read it: [edit] runs only while
+     * [uri] is still there. It ends once the queue has changed, so the next one finds it as this one left it.
+     */
+    private suspend fun editQueue(position: Int, uri: String, edit: suspend () -> Unit) = queueEdits.withLock {
+        val there = client.get("/api/queue", "limit" to QUEUE_ROWS).list("window").firstOrNull { it.long("position")?.toInt() == position }
+        if (there?.obj("track")?.text("uri") != uri) throw Refused(409, "The queue has changed. Try again.")
+        val before = tracker.queueRevision
+        edit()
+        tracker.awaitQueue(before)
     }
 
     private suspend fun playback(action: String, body: JsonObjectBuilder.() -> Unit = {}) =
@@ -203,6 +235,14 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
             is Node.Genre -> page("/api/genres/tracks", "tracks", "id" to node.id)
             is Node.Playlist -> page("/api/playlists/entries", "entries", "id" to node.id)
             is Node.SmartPlaylist -> page("/api/smart-playlists/tracks", "tracks", "id" to node.id)
+            Node.Recent -> recent(limit)
+            is Node.AddTo -> {
+                val found = client.get("/api/playlists/destinations", *window, "source" to source(node.uri)).list("playlists")
+                Reply.Page(found.take(limit).mapNotNull { json ->
+                    val id = json.long("id") ?: return@mapNotNull null
+                    Row("p$id", json.text("name").orEmpty(), art = "l:$id", open = Node.Playlist(id))
+                }, found.size > limit)
+            }
             Node.Search -> search(request.query)
         }
     }
@@ -217,6 +257,28 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
         val items = if (section.text("block") == "Showcase") emptyList() else section.list("items").take(HOME_ROWS)
         tiles + items.mapIndexedNotNull { index, json -> row(json, index, null, section = title) }
     }.unique(), false)
+
+    private suspend fun recent(limit: Int): Reply {
+        // A server keeps this list, and Rufin asks for it only now and then. The last one does when the server is away.
+        val now = System.nanoTime() / 1_000_000
+        if (recentReadAt.let { it == null || now - it > RECENT_AGE }) try {
+            withTimeoutOrNull(RECENT_PATIENCE) {
+                client.post("/api/home", buildJsonObject { put("source", selectedSource()); put("block", RECENT) })
+                recentReadAt = now
+            }
+        } catch (_: Refused) { }
+        val section = client.get("/api/home", "block" to RECENT).list("sections").firstOrNull { it.text("block") == RECENT }
+        return Reply.Page(section?.list("items").orEmpty().take(limit).mapIndexedNotNull { index, json -> row(json, index, null) }, false)
+    }
+
+    private suspend fun selectedSource() = client.get("/api/sources").text("selected") ?: throw Refused(400, "No source selected")
+
+    /** Where the track [uri] is from: a server's playlists take only its own tracks. */
+    private suspend fun source(uri: String): String {
+        val here = client.get("/api/playback").obj("current")?.obj("track")?.takeIf { it.text("uri") == uri }
+        val track = here ?: client.get("/api/connect").list("sessions").firstNotNullOfOrNull { session -> session.obj("track")?.takeIf { it.text("media_uri") == uri } }
+        return track?.text("source_id") ?: selectedSource()
+    }
 
     private suspend fun radio(): Reply {
         val page = client.get("/api/stations")
@@ -253,8 +315,7 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
             })
             is Playable.Mix -> {
                 // This route alone takes no request without its source.
-                val source = client.get("/api/sources").text("selected") ?: throw Refused(400, "No source selected")
-                val played = client.post("/api/home/quick-mix", buildJsonObject { put("source", source); put("entry", what.entry) })
+                val played = client.post("/api/home/quick-mix", buildJsonObject { put("source", selectedSource()); put("entry", what.entry) })
                 if (played.value("played") != null && !played.flag("played")) throw Refused(404, "Nothing matches this mix")
             }
             is Playable.Station -> client.post("/api/queue/station", buildJsonObject {
@@ -273,7 +334,7 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
     }
 
     private suspend fun queue(limit: Int): Reply {
-        val queue = client.get("/api/queue", "limit" to limit.coerceIn(1, 100))
+        val queue = client.get("/api/queue", "limit" to limit.coerceIn(1, QUEUE_ROWS))
         val first = queue.list("window").firstOrNull()?.long("position")?.toInt() ?: 0
         // A row's place in the list is its place in the queue, so none is left out.
         val rows = queue.list("window").mapIndexed { index, item ->
@@ -301,6 +362,12 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
     private companion object {
         const val HOME_ROWS = 6
         const val SEARCH_ROWS = 8
+
+        /** The most of the queue Rufin gives at once. */
+        const val QUEUE_ROWS = 100
+        const val RECENT = "RecentlyPlayed"
+        const val RECENT_AGE = 60_000L
+        const val RECENT_PATIENCE = 4_000L
     }
 }
 
@@ -328,6 +395,7 @@ private val Node.id get() = when (this) {
 
 internal fun failed(failure: Throwable, host: Host): Reply.Failed = when (failure) {
     is NotSignedIn -> Reply.Failed(Problem.NotApproved)
+    is MusicTrouble -> Reply.Failed(failure.problem, failure.message.orEmpty())
     is Unreachable -> Reply.Failed(if (host.rufinInstalled) Problem.NotRunning else Problem.NotInstalled)
     else -> failure.message.orEmpty().let {
         Reply.Failed(if (it.contains("No source selected", ignoreCase = true)) Problem.NoSource else Problem.Failed, it)

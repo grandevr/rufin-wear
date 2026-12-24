@@ -162,6 +162,56 @@ class LiveRelayTest {
         assertTrue(rows(Node.Search, "zimn").any { it.open is Node.Album })
     }
 
+    @Test fun `songs in the queue are taken out and moved, only where the watch saw them`() = live {
+        done(Request.Do(Command.Shuffle(false)))
+        done(Request.Play(rows(Node.Albums).first { it.title == "Harbour Lights" }.play!!)); untilPlaying("the album") { it.title == "Slow Tide" && it.queueTotal == 4 }
+        suspend fun queue() = (ask(Request.Queue()) as Reply.QueueRows).rows
+        suspend fun titles() = queue().map(Row::title)
+        // An earlier queue may look the same from the player: four songs, on this one.
+        withTimeout(10_000) { while (titles() != listOf("Slow Tide", "Lantern Row", "Salt & Copper", "Night Ferry")) delay(100) }
+        val uris = queue().associate { it.title to it.uri!! }
+        // One right after another, each by what the one before left.
+        done(Request.Do(Command.QueueMove(3, uris["Night Ferry"]!!, 2)))
+        done(Request.Do(Command.QueueMove(2, uris["Night Ferry"]!!, 1)))
+        assertEquals(listOf("Slow Tide", "Night Ferry", "Lantern Row", "Salt & Copper"), titles())
+        done(Request.Do(Command.QueueMove(1, uris["Night Ferry"]!!, 3)))
+        assertEquals(listOf("Slow Tide", "Lantern Row", "Night Ferry", "Salt & Copper"), titles())
+        done(Request.Do(Command.QueueMove(1, uris["Lantern Row"]!!, null)))
+        assertEquals(listOf("Slow Tide", "Night Ferry", "Salt & Copper", "Lantern Row"), titles())
+        done(Request.Do(Command.QueueRemove(1, uris["Night Ferry"]!!)))
+        assertEquals(listOf("Slow Tide", "Salt & Copper", "Lantern Row"), titles())
+        assertTrue("another song is there now", ask(Request.Do(Command.QueueRemove(1, uris["Night Ferry"]!!))) is Reply.Failed)
+        assertEquals(3, titles().size)
+        untilPlaying("the same song plays on") { it.title == "Slow Tide" && it.status == Status.Playing && it.queuePosition == 0 && it.queueTotal == 3 }
+        done(Request.Do(Command.Shuffle(true))); untilPlaying("shuffled") { it.shuffle }
+        val mixed = queue(); val at = state().playback.queuePosition!!
+        val moved = mixed.indices.last { it != at }
+        done(Request.Do(Command.QueueRemove(moved, mixed[moved].uri!!)))
+        assertEquals(mixed.map(Row::title) - mixed[moved].title, titles())
+        done(Request.Do(Command.Shuffle(false)))
+    }
+
+    @Test fun `a song is added to a playlist once`() = live {
+        val name = "Test ${System.nanoTime()}"
+        client.post("/api/playlists", buildJsonObject { put("name", name); put("source", null as String?); put("uris", kotlinx.serialization.json.JsonArray(emptyList())) })
+        val song = rows(Node.Search, "tide").first { it.title == "Slow Tide" }.uri!!
+        val lists = rows(Node.AddTo(song))
+        val list = lists.first { it.title == name }.open as Node.Playlist
+        assertEquals(listOf(name), rows(Node.AddTo(song), name).map(Row::title))
+        assertEquals(Reply.Added(1), ask(Request.AddToPlaylist(list.id, song)))
+        assertEquals(Reply.Added(0), ask(Request.AddToPlaylist(list.id, song)))
+        assertEquals(listOf("Slow Tide"), rows(list).map(Row::title))
+    }
+
+    @Test fun `what was played last comes from Rufin`() = live {
+        // Rufin counts a song once half of it was heard, too long to wait for here.
+        val played = client.get("/api/history", "limit" to 1).list("tracks").firstOrNull()?.text("title")
+        assumeTrue("This Rufin has not played a song for long enough yet", played != null)
+        assertEquals(played, rows(Node.Recent).first().title)
+        val recent = ask(Request.Browse(Node.Recent, limit = 3)) as Reply.Page
+        assertTrue(recent.rows.size in 1..3); assertTrue(recent.rows.all { it.play != null && it.art != null })
+    }
+
     @Test fun `covers come and a missing one is empty`() = live {
         val art = ask(Request.Art(rows(Node.Albums).first().art!!, 200)) as Reply.Image
         assertTrue(art.bytes.size > 1_000)

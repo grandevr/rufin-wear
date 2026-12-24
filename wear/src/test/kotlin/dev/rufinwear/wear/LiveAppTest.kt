@@ -112,7 +112,7 @@ class LiveAppTest(private val size: Int) {
         // These walks use the buttons that start off.
         val settings = Settings(RuntimeEnvironment.getApplication())
         for (button in listOf(Button.Lyrics, Button.Queue)) settings.show(button, true)
-        val model = RemoteModel(link, Settings(RuntimeEnvironment.getApplication()), Pins(RuntimeEnvironment.getApplication()))
+        val model = RemoteModel(link, Settings(RuntimeEnvironment.getApplication()), Pins(RuntimeEnvironment.getApplication()), nothingSaved())
         scope.launch { model.follow(MutableStateFlow(ambient)) }
         ui.setContent { RemoteApp(model, ambient) }
         return model
@@ -144,7 +144,9 @@ class LiveAppTest(private val size: Int) {
     private fun hold(label: String) { await(hasContentDescription(label)); ui.onAllNodes(hasContentDescription(label)).onFirst().performTouchInput { longClick() }; ui.waitForIdle() }
     private fun toLibrary() {
         ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeLeft() }; ui.waitForIdle()
-        try { ui.onNodeWithText("Library").assertIsDisplayed() } catch (failure: AssertionError) { shot("failed"); throw failure }
+        // It stays where it was scrolled to.
+        val shown = listOf("Library", "Playlists").any { text -> runCatching { ui.onNodeWithText(text).assertIsDisplayed() }.isSuccess }
+        if (!shown) { shot("failed"); throw AssertionError("The library isn't there; see failed-$size.png") }
     }
 
     /** Brings a row to the middle, as a turn of the crown does, before it is tapped. */
@@ -237,6 +239,24 @@ class LiveAppTest(private val size: Int) {
             screen.performTouchInput { up() }; ui.waitForIdle()
             ui.onNodeWithText("Library").assertIsDisplayed()
         }
+    }
+
+    @Test fun `changes the queue and saves a song`() {
+        val phone = rufin("RUFIN_LIVE"); phone.start("Harbour Lights"); phone.until("plays") { it.title == "Slow Tide" && it.queueTotal == 4 }
+        fun queue() = runBlocking { (phone.handle(Request.Queue()) as Reply.QueueRows).rows.map { it.title } }
+        val model = show(DirectLink(phone)); await("Slow Tide")
+        fun row(text: String) = ui.onAllNodes(hasText(text)).onLast()
+        ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeUp(startY = bottom * 0.85f, endY = bottom * 0.2f) }; ui.waitForIdle(); await("Queue ·")
+        scrollTo("Night Ferry"); row("Night Ferry").performTouchInput { swipeLeft(startX = right * 0.8f, endX = right * 0.4f, durationMillis = 700) }; ui.waitForIdle()
+        press("Move up"); press("Move up"); shot("live-queue-moved")
+        phone.until("moved") { queue() == listOf("Slow Tide", "Night Ferry", "Lantern Row", "Salt & Copper") }
+        ui.waitUntil(10_000) { Thread.sleep(20); ui.waitForIdle(); model.queued?.edited == false }
+        scrollTo("Salt & Copper"); row("Salt & Copper").performTouchInput { swipeLeft(startX = right * 0.95f, endX = right * 0.05f) }; await("Undo"); shot("live-queue-undo")
+        ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        phone.until("taken out") { it.queueTotal == 3 && queue() == listOf("Slow Tide", "Night Ferry", "Lantern Row") }
+        assertEquals("Slow Tide", phone.now().title)
+        press("More"); tapRow("Add to playlist"); await("Evening walk"); shot("live-add-to"); tap("Evening walk"); await("Already in Evening walk"); shot("live-added")
+        toLibrary(); await("Recently played"); shot("live-recent")
     }
 
     @Test fun `home and search`() {

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -20,7 +21,9 @@ import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Remove
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -54,6 +58,7 @@ import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import dev.rufinwear.protocol.Output
 import dev.rufinwear.protocol.Peer
+import dev.rufinwear.protocol.Quality
 import dev.rufinwear.protocol.Repeat
 import dev.rufinwear.wear.Remote
 import dev.rufinwear.wear.Button
@@ -65,7 +70,8 @@ import kotlinx.coroutines.CancellationException
 
 /** The phone, the devices paired to it with Rufin Connect, and, where Rufin offers it, where the phone's sound goes. */
 @Composable
-fun DevicesScreen(model: RemoteModel, remote: Remote, close: () -> Unit) {
+fun DevicesScreen(model: RemoteModel, remote: Remote, saved: () -> Unit, close: () -> Unit) {
+    val contents by model.saved.contents.collectAsState()
     val state = remote.state
     var offline by remember { mutableStateOf<Peer?>(null) }
     val outputs by produceState(emptyList<Output>(), state?.outputs) {
@@ -80,6 +86,11 @@ fun DevicesScreen(model: RemoteModel, remote: Remote, close: () -> Unit) {
             val here = state?.playback
             ListRow(state?.phoneName?.ifEmpty { null } ?: "Phone", { model.control(null); close() }, spec,
                 here?.title?.ifEmpty { null } ?: "Nothing playing", selected = remote.target == null) { Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(24.dp)) }
+        }
+        if (remote.own != null || contents.lists.isNotEmpty()) item {
+            // Nothing to control before something was picked.
+            ListRow("This watch", { if (remote.own == null) saved() else { model.control(Remote.WATCH); close() } }, spec,
+                remote.own?.title?.ifEmpty { null } ?: "Saved music", selected = remote.onWatch) { Icon(Icons.Rounded.Watch, null, Modifier.size(24.dp)) }
         }
         state?.peers.orEmpty().forEach { peer ->
             item(key = peer.id) {
@@ -117,16 +128,17 @@ fun DevicesScreen(model: RemoteModel, remote: Remote, close: () -> Unit) {
 internal fun OutputIcon(output: Output) = Icon(if (output.kind == "local") Icons.Rounded.PhoneAndroid else Icons.Rounded.Cast, null, Modifier.size(24.dp))
 
 @Composable
-private fun Note(text: String) = Text(text, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall,
+internal fun Note(text: String) = Text(text, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall,
     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
 
 /** Everything the player has no room for. */
 @Composable
-fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: () -> Unit, devices: () -> Unit, settings: () -> Unit, close: () -> Unit) {
+fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: () -> Unit, devices: () -> Unit, settings: () -> Unit, addTo: (String) -> Unit, close: () -> Unit) {
     val playback = remote.playback
     val peer = remote.peer
+    val song = remote.song?.uri.takeIf { !playback.live }
     ListScreen { spec ->
-        item { ListHeader(Modifier.transformedHeight(this, spec)) { Text(peer?.name ?: "Playback") } }
+        item { ListHeader(Modifier.transformedHeight(this, spec)) { Text(peer?.name ?: if (remote.onWatch) "This watch" else "Playback") } }
         // Buttons for the volume, for a watch without a crown.
         item {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
@@ -142,6 +154,7 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: ()
                 }
             }
             item { ListRow("Continue on phone", { model.continueHere(peer.id) }, spec, "Pauses ${peer.name}") { Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(24.dp)) } }
+            item { ListRow("Add to playlist", { song?.let(addTo) }, spec, enabled = song != null) { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(24.dp)) } }
             item { ListRow("Lyrics", lyrics, spec) { Icon(Icons.Rounded.Lyrics, null, Modifier.size(24.dp)) } }
             item { ListRow("Devices", devices, spec) { Icon(Icons.Rounded.Devices, null, Modifier.size(24.dp)) } }
             // Rufin Connect tells what a device plays, not its volume, order or queue.
@@ -151,7 +164,7 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: ()
         }
         item {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
-                Toggle(playback.favorite, if (playback.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favorite", playback.uri != null && !playback.live) { model.favorite() }
+                if (!remote.onWatch) Toggle(playback.favorite, if (playback.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favorite", playback.uri != null && !playback.live) { model.favorite() }
                 Toggle(playback.shuffle, Icons.Rounded.Shuffle, "Shuffle") { model.shuffle(it) }
                 Toggle(playback.repeat != Repeat.Off, if (playback.repeat == Repeat.One) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat") {
                     model.repeat(when (playback.repeat) { Repeat.Off -> Repeat.All; Repeat.All -> Repeat.One; Repeat.One -> Repeat.Off })
@@ -169,9 +182,10 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: ()
                 FilledTonalIconButton({ model.seekBy(seconds * 1_000L) }) { Icon(Icons.Rounded.FastForward, "Forward $seconds seconds") }
             }
         }
+        item { ListRow("Add to playlist", { song?.let(addTo) }, spec, enabled = song != null) { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(24.dp)) } }
         item { ListRow("Lyrics", lyrics, spec) { Icon(Icons.Rounded.Lyrics, null, Modifier.size(24.dp)) } }
         item { ListRow("Queue", queue, spec, if (playback.queueTotal == 0) "" else "${(playback.queuePosition ?: 0) + 1} of ${playback.queueTotal}") { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(24.dp)) } }
-        item { ListRow("Auto DJ", { model.autoDj(!playback.autoDj) }, spec, if (playback.autoDj) "On" else "Off", selected = playback.autoDj) { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(24.dp)) } }
+        if (!remote.onWatch) item { ListRow("Auto DJ", { model.autoDj(!playback.autoDj) }, spec, if (playback.autoDj) "On" else "Off", selected = playback.autoDj) { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(24.dp)) } }
         item { ListRow("Devices", devices, spec) { Icon(Icons.Rounded.Devices, null, Modifier.size(24.dp)) } }
         item {
             ListRow("Sleep timer", { model.sleep(if (playback.sleeping) 0 else 30) }, spec, if (playback.sleeping) "On · tap to turn off" else "Pause in 30 minutes",
@@ -203,6 +217,16 @@ fun SettingsScreen(settings: Settings) = ListScreen { spec ->
             Icon(Icons.Rounded.LightMode, null, Modifier.size(24.dp))
         }
     }
+    item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("Music saved to the watch") } }
+    item {
+        val quality = settings.quality
+        ListRow(quality.name, { settings.quality = Quality.entries[(quality.ordinal + 1) % Quality.entries.size] }, spec, when (quality) {
+            Quality.Small -> "About 0.7 MB a minute"
+            Quality.Standard -> "About 1.2 MB a minute"
+            Quality.Original -> "Files as on your server"
+        }) { Icon(Icons.Rounded.HighQuality, null, Modifier.size(24.dp)) }
+    }
+    item { Note("Counts for songs you save from now on.") }
     item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("Hold next or previous") } }
     item {
         val seconds = settings.skipSeconds

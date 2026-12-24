@@ -50,9 +50,15 @@ internal class Lyrics(private val client: RufinClient, private val lrclib: Strin
         if (title.isBlank() || artist.isBlank()) return none
         last?.let { if (uri != null && it.uri == uri) return it }
         if (!allowed()) return none
-        val found = lookUp(title, artist, (about?.long("duration_millis") ?: 0) / 1000)
-        return (if (found == null) none else lrclib(found).copy(uri = uri)).also { last = it }
+        return lookedUp(uri, title, artist, (about?.long("duration_millis") ?: 0) / 1000).also { last = it }
     }
+
+    /** The lyrics of any song [seconds] long, looked up only when Rufin may as well. */
+    suspend fun of(uri: String, title: String, artist: String, seconds: Long): Reply.Lyrics =
+        if (title.isBlank() || artist.isBlank() || !allowed()) Reply.Lyrics(LyricsState.None, uri = uri) else lookedUp(uri, title, artist, seconds)
+
+    private suspend fun lookedUp(uri: String?, title: String, artist: String, seconds: Long) =
+        lookUp(title, artist, seconds)?.let { lrclib(it).copy(uri = uri) } ?: Reply.Lyrics(LyricsState.None, uri = uri)
 
     /** Whether Rufin's settings let it ask others for lyrics. */
     private suspend fun allowed(): Boolean {
@@ -153,7 +159,7 @@ private val TIME = Regex("""\[(\d{1,3}):(\d\d)(?:[.:](\d{1,3}))?]\s*""")
 private val WORD_TIME = Regex("""<\d{1,3}:\d\d(?:[.:]\d{1,3})?>""")
 
 /** Lyrics that hold a word, in the form that fits one message. */
-private fun found(lines: List<LyricLine>, uri: String?, credit: String): Reply.Lyrics {
+internal fun found(lines: List<LyricLine>, uri: String?, credit: String): Reply.Lyrics {
     val whole = lines.dropWhile { it.text.isEmpty() && it.startMs == null }.dropLastWhile { it.text.isEmpty() && it.startMs == null }
     if (whole.all { it.text.isEmpty() }) return Reply.Lyrics(LyricsState.None, uri = uri)
     fun with(change: (LyricLine) -> LyricLine) = Reply.Lyrics(LyricsState.Found, whole.map(change), uri, credit)

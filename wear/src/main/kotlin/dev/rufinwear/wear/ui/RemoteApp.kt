@@ -11,6 +11,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -57,7 +59,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
     val remote by model.now.collectAsState()
     // It backs the whole screen, blurred by its own size.
     // These are read inside the screens: the navigation keeps a screen as it was made, with the values of that moment.
-    val upcoming = if (ambient || remote.peer != null) null else remote.playback.run { Triple(queuePosition, queueRevision, shuffle) }
+    val upcoming = if (ambient || remote.peer != null || remote.onWatch) null else remote.playback.run { Triple(queuePosition, queueRevision, shuffle) }
     val cover = rememberBackdrop(model, remote.playback.art, 120.dp, upcoming)
     val seed = remember { derivedStateOf { cover.value?.seed() } }
     val dimmed = rememberUpdatedState(ambient)
@@ -67,6 +69,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
     // The screen pulled over the player, and the way it came.
     var sheet by rememberSaveable { mutableStateOf<Swipe?>(null) }
     var fromTop by rememberSaveable { mutableStateOf(false) }
+    var pulls by rememberSaveable { mutableIntStateOf(0) }
 
     fun toPlayer() {
         // Also a screen the menu led to goes back to the player itself, not to the menu over it.
@@ -77,10 +80,12 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
     /** A second tap while the screen is on its way must not open it twice. */
     fun go(route: String) {
         val here = navigation.currentBackStackEntry
-        val shown = here?.destination?.route?.let { if ('{' in it) here.arguments?.run { "$BROWSE/${getString("page")}/${getString("title")}/${getString("query")}" } else it }
+        val shown = here?.destination?.route?.let { if (it.startsWith(SAVED)) it.replace("{key}", here.arguments?.getString("key").orEmpty()) else if ('{' in it) here.arguments?.run { "$BROWSE/${getString("page")}/${getString("title")}/${getString("query")}" } else it }
         if (shown != route) navigation.navigate(route)
     }
     fun browse(node: Node, title: String, query: String = "") = go(route(node, title, query))
+
+    fun addTo(uri: String) = browse(Node.AddTo(uri), "Add to playlist")
 
     // The colors go inside each screen: a change of theme around the pager makes it drop the swipe under the finger.
     MaterialTheme {
@@ -88,17 +93,17 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
             SwipeDismissableNavHost(navigation, HOME) {
                 composable(HOME) {
                     fun close() { sheet = null }
-                    fun open(swipe: Swipe, top: Boolean) { fromTop = top; sheet = swipe }
-                    /** What a swipe opens, as a screen of its own. */
+                    fun open(swipe: Swipe, top: Boolean) { fromTop = top; pulls++; sheet = swipe }
+                    /** What a swipe opens, as a screen of its own: [over] the player, or else beside it, where a swipe to the left leads back. */
                     @Composable
-                    fun Target(swipe: Swipe, done: () -> Unit) = RemoteTheme(seed.value) {
+                    fun Target(swipe: Swipe, over: Boolean, done: () -> Unit) = RemoteTheme(seed.value) {
                         fun back() { done(); toPlayer() }
                         // Rufin Connect doesn't tell another device's queue.
                         when (if (swipe == Swipe.Queue && remote.peer != null) Swipe.Menu else swipe) {
-                            Swipe.Queue -> QueueScreen(model, remote.state?.playback, ::back)
+                            Swipe.Queue -> QueueScreen(model, remote.playing, over, ::back)
                             Swipe.Lyrics -> LyricsScreen(model, remote, cover.value, dimmed.value)
-                            Swipe.Menu -> MoreScreen(model, remote, { go(QUEUE) }, { go(LYRICS) }, { go(DEVICES) }, { go(SETTINGS) }, ::back)
-                            Swipe.Devices -> DevicesScreen(model, remote, ::back)
+                            Swipe.Menu -> MoreScreen(model, remote, { go(QUEUE) }, { go(LYRICS) }, { go(DEVICES) }, { go(SETTINGS) }, ::addTo, ::back)
+                            Swipe.Devices -> DevicesScreen(model, remote, { go(SAVED) }, ::back)
                         }
                     }
                     Box(Modifier.fillMaxSize()) {
@@ -113,27 +118,32 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
                                 up = { open(model.settings.swipeUp, false) },
                                 down = { open(model.settings.swipeDown, true) },
                                 library = { scope.launch { pager.animateScrollToPage(LIBRARY) } },
-                            ), ::browse, { go(SETTINGS) }) { Target(model.settings.swipeRight) {} }
+                            ), ::browse, { go(SAVED) }, { go(SETTINGS) }, ::toPlayer) { Target(model.settings.swipeRight, false) {} }
                         }
                         // It stays what it was while it slides away.
                         var last by remember { mutableStateOf(sheet ?: Swipe.Menu) }
                         sheet?.let { last = it }
-                        Sheet(covered, fromTop, ::close) { Target(last, ::close) }
+                        // Each time from its beginning, also after a screen it led to went back to the player.
+                        Sheet(covered, fromTop, ::close) { key(pulls) { Target(last, true, ::close) } }
                     }
                 }
-                composable(QUEUE) { RemoteTheme(seed.value) { QueueScreen(model, remote.state?.playback, ::toPlayer) } }
+                composable(QUEUE) { RemoteTheme(seed.value) { QueueScreen(model, remote.playing, true, ::toPlayer) } }
                 composable(LYRICS) { RemoteTheme(seed.value) { LyricsScreen(model, remote, cover.value, dimmed.value) } }
-                composable(DEVICES) { RemoteTheme(seed.value) { DevicesScreen(model, remote, ::toPlayer) } }
+                composable(DEVICES) { RemoteTheme(seed.value) { DevicesScreen(model, remote, { go(SAVED) }, ::toPlayer) } }
                 composable(MORE) {
-                    RemoteTheme(seed.value) { MoreScreen(model, remote, { go(QUEUE) }, { go(LYRICS) }, { go(DEVICES) }, { go(SETTINGS) }, ::toPlayer) }
+                    RemoteTheme(seed.value) { MoreScreen(model, remote, { go(QUEUE) }, { go(LYRICS) }, { go(DEVICES) }, { go(SETTINGS) }, ::addTo, ::toPlayer) }
                 }
                 composable(VOLUME) { RemoteTheme(seed.value) { VolumeScreen(model, remote) } }
                 composable(SETTINGS) { RemoteTheme(seed.value) { SettingsScreen(model.settings) } }
+                composable(SAVED) { RemoteTheme(seed.value) { SavedScreen(model) { go("$SAVED/$it") } } }
+                composable("$SAVED/{key}") { entry ->
+                    RemoteTheme(seed.value) { SavedListScreen(model, entry.arguments!!.getString("key")!!, { navigation.popBackStack() }, ::toPlayer) }
+                }
                 composable("$BROWSE/{page}/{title}/{query}") { entry ->
                     val arguments = entry.arguments!!
                     RemoteTheme(seed.value) {
                         BrowseScreen(model, remember(entry) { ViewModelProvider.create(entry, viewModelFactory { initializer { Shelf() } })[Shelf::class] }, page(arguments.getString("page")!!), text(arguments.getString("title")!!), text(arguments.getString("query")!!),
-                            { node, title -> browse(node, title) }, ::toPlayer)
+                            { node, title -> browse(node, title) }, { go("$SAVED/$it") }, ::toPlayer)
                     }
                 }
             }
@@ -144,23 +154,29 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
 
 @Composable
 private fun Home(model: RemoteModel, remote: Remote, cover: ImageBitmap?, seed: Color?, ambient: Boolean, pager: PagerState,
-    actions: PlayerActions, browse: (Node, String, String) -> Unit, settings: () -> Unit, side: @Composable () -> Unit) {
+    actions: PlayerActions, browse: (Node, String, String) -> Unit, saved: () -> Unit, settings: () -> Unit, played: () -> Unit, side: @Composable () -> Unit) {
     // A gap in the connection is common and short; what was known stays up for a moment.
     val lost by produceState(remote.state == null, remote.trouble == null, remote.state == null) {
         value = remote.state == null
         if (remote.trouble != null) { delay(PATIENCE); value = true }
     }
     val trouble = remote.trouble
-    if (lost) return RemoteTheme(seed) { ScreenScaffold { if (trouble == null) Busy() else TroubleMessage(trouble, model::openOnPhone) } }
+    // What the watch plays itself needs no phone.
+    if (lost && !remote.onWatch) return RemoteTheme(seed) { ScreenScaffold {
+        if (trouble == null) Busy() else TroubleMessage(trouble, model::openOnPhone, saved.takeIf { model.saved.contents.value.lists.isNotEmpty() })
+    } }
     // A drag to the library and back moves the pager too, but never shows the page on the other side.
     val seen by remember(pager) { derivedStateOf { pager.currentPage < PLAYER || pager.targetPage < PLAYER || (pager.currentPage == PLAYER && pager.currentPageOffsetFraction < 0f) } }
+    // Read while the library is out of view, so no cover changes under the finger.
+    val away = pager.settledPage != LIBRARY
+    LaunchedEffect(away, remote.state?.playback?.run { album to title.isEmpty() }) { if (away || model.recent.isEmpty()) model.readRecent() }
     HorizontalPagerScaffold(pager, pageIndicator = if (ambient) null else ({ androidx.wear.compose.material3.HorizontalPageIndicator(pager) })) {
         // The library is ready before the first swipe to it, which a watch would otherwise stutter or miss.
         HorizontalPager(pager, beyondViewportPageCount = 1) { page ->
             AnimatedPage(page, pager) {
                 RemoteTheme(seed) {
                     when (page) {
-                        LIBRARY -> LibraryPage({ node, title -> browse(node, title, "") }, { browse(Node.Search, "Search", it) }, settings)
+                        LIBRARY -> LibraryPage(model, { node, title -> browse(node, title, "") }, { browse(Node.Search, "Search", it) }, saved, settings, played)
                         PLAYER -> ScreenScaffold { PlayerPage(model, remote, cover, ambient, actions) }
                         // Only once it comes into view: lyrics keep the screen on and a queue reads from the phone.
                         else -> if (seen) side()
@@ -193,6 +209,7 @@ private const val VOLUME = "volume"
 private const val DEVICES = "devices"
 private const val MORE = "more"
 private const val SETTINGS = "settings"
+private const val SAVED = "saved"
 private const val BROWSE = "browse"
 private const val PATIENCE = 5_000L
 

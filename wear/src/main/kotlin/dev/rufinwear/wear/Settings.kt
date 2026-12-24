@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import dev.rufinwear.protocol.Quality
 import kotlin.reflect.KProperty
 
 /** What a swipe on the player can open. A swipe to the left always opens the library, which leads to these settings. */
@@ -66,12 +67,20 @@ class Settings(context: Context) {
         get() = awake
         set(value) { awake = value; file.edit { putBoolean(LYRICS_AWAKE, value) } }
 
+    private var sound by mutableStateOf(Quality.entries.firstOrNull { it.name == file.getString(QUALITY, null) } ?: Quality.Standard)
+
+    /** How songs are saved to the watch from now on. */
+    var quality: Quality
+        get() = sound
+        set(value) { sound = value; file.edit { putString(QUALITY, value.name) } }
+
     companion object {
         val SKIPS = listOf(5, 10, 15, 20, 30, 45, 60, 90, 120)
         private val UNCHOSEN = setOf(Button.Lyrics, Button.Queue)
         private const val HIDE_ICONS = "hide-icons"
         private const val HIDDEN = "hidden-buttons"
         private const val LYRICS_AWAKE = "lyrics-awake"
+        private const val QUALITY = "quality"
         private const val SKIP = "skip-seconds"
     }
 }

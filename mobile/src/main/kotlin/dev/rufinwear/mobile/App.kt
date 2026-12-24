@@ -16,12 +16,16 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.graphics.scale
 import dev.rufinwear.relay.Host
+import dev.rufinwear.relay.MusicServer
+import dev.rufinwear.relay.MusicSignIn
+import dev.rufinwear.relay.MusicStore
 import dev.rufinwear.relay.PhoneVolume
 import dev.rufinwear.relay.Relay
 import dev.rufinwear.relay.RufinClient
 import dev.rufinwear.relay.SignIn
 import dev.rufinwear.relay.SignInStore
 import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,14 +43,19 @@ class App : Application() {
     val version by lazy { packageManager.getPackageInfo(packageName, 0).longVersionCode.toInt() }
     val installer by lazy { WatchInstaller(this, scope, installed = { store.watchVersion = version }) }
     val updates by lazy { Updates(this, scope) }
-    val relay by lazy { Relay(client, host, scope) }
+    val music by lazy { MusicServer(client, store, File(cacheDir, "songs"), scope) }
+    val relay by lazy { Relay(client, host, scope, music) }
 }
 
-class Preferences(context: Context) : SignInStore {
+class Preferences(context: Context) : SignInStore, MusicStore {
     private val file = context.getSharedPreferences("rufin", Context.MODE_PRIVATE)
     override var signIn: SignIn?
         get() = file.getString("sign-in", null)?.let { runCatching { Json.decodeFromString<SignIn>(it) }.getOrNull() }
         set(value) = file.edit { if (value == null) remove("sign-in") else putString("sign-in", Json.encodeToString<SignIn>(value)) }
+
+    override var musicSignIn: MusicSignIn?
+        get() = file.getString("music-sign-in", null)?.let { runCatching { Json.decodeFromString<MusicSignIn>(it) }.getOrNull() }
+        set(value) = file.edit { if (value == null) remove("music-sign-in") else putString("music-sign-in", Json.encodeToString(value)) }
 
     /** Rufin's Controller port, which its settings can change. */
     var port: Int

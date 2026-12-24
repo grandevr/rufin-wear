@@ -17,7 +17,11 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<RemoteModel> {
-        viewModelFactory { initializer { RemoteModel(WearLink(applicationContext), Settings(applicationContext), Pins(applicationContext)) } }
+        viewModelFactory { initializer { (application as App).run {
+            // What was left to do when the watch was turned off or the app was updated.
+            if (saved.contents.value.busy && !saver.running) SaveWork.start(this)
+            RemoteModel(WearLink(this), settings, Pins(this), OnWatch(saved, player, saver.progress, { if (!saver.running) SaveWork.start(this) }))
+        } } }
     }
     private val ambient = MutableStateFlow(false)
 
