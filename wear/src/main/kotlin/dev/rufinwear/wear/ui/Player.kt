@@ -85,6 +85,7 @@ import dev.rufinwear.wear.RemoteModel
 import dev.rufinwear.wear.Swipe
 import dev.rufinwear.wear.time
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.delay
@@ -127,11 +128,14 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
         .requestFocusOnHierarchyActive().focusable()
         .then(if (ambient) Modifier else Modifier.pointerInput(Unit) {
             var moved = 0f
-            detectVerticalDragGestures(onDragStart = { moved = 0f }) { _, by ->
-                val before = moved
+            // One stroke opens one screen, even one that turns back.
+            var opened = false
+            detectVerticalDragGestures(onDragStart = { moved = 0f; opened = false }) { _, by ->
                 moved += by
-                if (before > -SWIPE.toPx() && moved <= -SWIPE.toPx()) up()
-                if (before < SWIPE.toPx() && moved >= SWIPE.toPx()) down()
+                if (!opened && abs(moved) >= SWIPE.toPx()) {
+                    opened = true
+                    if (moved < 0) up() else down()
+                }
             }
         })
     ) {

@@ -28,7 +28,9 @@ import androidx.compose.ui.test.performRotaryScrollInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
 import dev.rufinwear.protocol.Command
 import dev.rufinwear.protocol.Node
 import dev.rufinwear.protocol.Playback
@@ -228,6 +230,87 @@ class EdgeCasesTest {
         turn(); assertEquals("over the menu it scrolls", 0, volumes())
         back(); ui.waitUntil(5_000) { Thread.sleep(20); ui.waitForIdle(); ui.onAllNodes(hasContentDescription("Pause")).fetchSemanticsNodes().isNotEmpty() }
         turn(); ui.waitUntil(5_000) { Thread.sleep(20); ui.waitForIdle(); volumes() > 0 }
+    }
+
+    private fun queuePhone() = object : Phone() {
+        override suspend fun answer(request: Request) = if (request !is Request.Queue) super.answer(request) else
+            Reply.QueueRows(listOf(Row("q0", "Queued first"), Row("q1", "Queued second")), 0, 0, 2)
+    }
+    private fun swipe(how: androidx.compose.ui.test.TouchInjectionScope.() -> Unit) { ui.onAllNodes(isRoot()).onFirst().performTouchInput(how); ui.waitForIdle() }
+    private fun awaitPlayer() = ui.waitUntil(5_000) { Thread.sleep(20); ui.waitForIdle(); ui.onAllNodes(hasContentDescription("Pause")).fetchSemanticsNodes().isNotEmpty() }
+    private fun at(text: String): Offset? = ui.onAllNodes(hasText(text), useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()?.positionInRoot
+
+    /** Where [text] is in each frame after [gesture], until the screen rests. */
+    private fun frames(text: String, gesture: () -> Unit): List<Offset?> {
+        ui.mainClock.autoAdvance = false
+        gesture()
+        val seen = (1..80).map { ui.mainClock.advanceTimeBy(16); Thread.sleep(2); at(text) }
+        ui.mainClock.autoAdvance = true; ui.waitForIdle()
+        return seen
+    }
+
+    @Test fun `each swipe brings its screen from the side it points away from`() {
+        show(queuePhone())
+        for ((text, up) in listOf("Queued first" to true, "Playback" to false)) {
+            if (up) { swipe { swipeUp(startY = bottom * 0.8f, endY = bottom * 0.2f) }; await(text) } else { swipe { swipeDown(startY = bottom * 0.15f, endY = bottom * 0.8f) }; await(text) }
+            back(); awaitPlayer()
+            val ways = frames(text) {
+                ui.onAllNodes(isRoot()).onFirst().performTouchInput { if (up) swipeUp(startY = bottom * 0.8f, endY = bottom * 0.2f) else swipeDown(startY = bottom * 0.15f, endY = bottom * 0.8f) }
+            }.filterNotNull()
+            println("$text comes from ${ways.first()} to ${ways.last()}")
+            assertEquals("straight up or down", ways.first().x, ways.last().x, 1f)
+            assertTrue("from the right side: $ways", if (up) ways.first().y > ways.last().y else ways.first().y < ways.last().y)
+            back(); awaitPlayer()
+        }
+    }
+
+    private fun picture(): IntArray {
+        val view = (ui.onAllNodes(isRoot()).onLast().fetchSemanticsNode().root as ViewRootForTest).view
+        val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        ui.runOnUiThread { view.draw(Canvas(image)) }
+        return IntArray(image.width * image.height).also { image.getPixels(it, 0, image.width, 0, 0, image.width, image.height) }
+    }
+
+    @Test fun `a screen swiped away to the right does not come back to leave again`() {
+        show(queuePhone())
+        swipe { swipeUp(startY = bottom * 0.8f, endY = bottom * 0.2f) }; await("Queued first")
+        val open = picture()
+        /** The share of the screen that looks as the open queue does, leaving out what is plain black. */
+        fun likeness(): Float { val now = picture(); val lit = open.indices.filter { open[it] != Color.BLACK }; return lit.count { open[it] == now[it] }.toFloat() / lit.size }
+        ui.mainClock.autoAdvance = false
+        ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeRight() }
+        val seen = (1..60).map { ui.mainClock.advanceTimeBy(16); Thread.sleep(2); likeness() }
+        ui.mainClock.autoAdvance = true; ui.waitForIdle()
+        println("likeness: " + seen.map { (it * 100).toInt() })
+        val gone = seen.indexOfFirst { it < 0.3f }
+        assertTrue("it left: $seen", gone >= 0)
+        assertTrue("it came back: ${seen.drop(gone)}", seen.drop(gone).none { it > 0.5f })
+        awaitPlayer()
+    }
+
+    @Test fun `a song picked in the queue shows the player, from the menu too`() {
+        show(queuePhone())
+        swipe { swipeDown(startY = bottom * 0.15f, endY = bottom * 0.8f) }; await("Playback")
+        scrollTo("Queue"); ui.onAllNodes(hasText("Queue")).onFirst().performClick(); await("Queued second")
+        ui.onAllNodes(hasText("Queued second")).onLast().performClick(); ui.waitForIdle()
+        awaitPlayer()
+    }
+
+    @Test fun `a swipe to the library and back asks for no lyrics`() {
+        val phone = queuePhone(); show(phone)
+        swipe { swipeRight() }; await("Library")
+        swipe { swipeLeft() }; awaitPlayer()
+        Thread.sleep(300)
+        assertEquals(emptyList<Request>(), phone.asked.filterIsInstance<Request.Lyrics>())
+        swipe { swipeLeft() }
+        ui.waitUntil(5_000) { Thread.sleep(20); ui.waitForIdle(); phone.asked.any { it is Request.Lyrics } }
+    }
+
+    @Test fun `one stroke opens one screen`() {
+        show(queuePhone())
+        swipe { down(Offset(centerX, bottom * 0.6f)); repeat(8) { moveBy(Offset(0f, -12f)) }; repeat(16) { moveBy(Offset(0f, 12f)) }; up() }
+        await("Queued first")
+        assertEquals(0, ui.onAllNodes(hasText("Playback")).fetchSemanticsNodes().size)
     }
 
     @Test fun `a raised wrist shows at once what plays now`() {
