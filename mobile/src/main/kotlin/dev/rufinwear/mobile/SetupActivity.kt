@@ -145,14 +145,14 @@ private fun watchApp(app: App): WatchApp = app.store.watchVersion.let {
     }
 }
 
-private suspend fun findWatch(app: App): Watch = try {
+/** Null when this phone can't tell, as one without Wear OS support, that never had a watch. */
+private suspend fun findWatch(app: App): Watch? = try {
     val ready = Wearable.getCapabilityClient(app).getCapability(Wire.WATCH_CAPABILITY, CapabilityClient.FILTER_ALL).await().nodes.firstOrNull()
     if (ready != null) Watch.Ready(ready.displayName, watchApp(app))
     else Wearable.getNodeClient(app).connectedNodes.await().firstOrNull()?.let { Watch.WithoutApp(it.displayName) } ?: Watch.None
 } catch (failure: Exception) {
     if (failure is CancellationException) throw failure
-    // This phone has no Wear OS support, as one that never had a watch.
-    Watch.None
+    null
 }
 
 @Composable
@@ -165,13 +165,22 @@ private fun Screen(app: App, openRufin: () -> Unit, open: (Intent) -> Unit) {
     LaunchedEffect(owner, round) {
         owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             // What it woke Rufin for ends with this screen; a watch that asks holds Rufin by itself.
-            try { while (true) { setup = check(app); delay(if (setup is Setup.Ready) 5_000 else 1_500) } } finally { app.relay.releaseIfIdle() }
+            try {
+                while (true) {
+                    val now = check(app)
+                    // Rufin may miss a single check, which is no reason to change the screen.
+                    val missed = setup is Setup.Ready && now !is Setup.Ready
+                    if (missed) delay(1_500)
+                    setup = if (missed) check(app) else now
+                    delay(if (setup is Setup.Ready) 5_000 else 1_500)
+                }
+            } finally { app.relay.releaseIfIdle() }
         }
     }
     LaunchedEffect(owner) {
         owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                watch = findWatch(app)
+                watch = findWatch(app) ?: watch.takeIf { it != Watch.Checking } ?: Watch.None
                 delay(5_000)
             }
         }
@@ -184,11 +193,11 @@ private fun Screen(app: App, openRufin: () -> Unit, open: (Intent) -> Unit) {
         signing = if (allowed) SigningIn.Idle else SigningIn.Failed("Without this, your watch can't save the music on this phone.")
         // Android doesn't ask any more, so only its settings are left.
         if (!allowed && activity?.shouldShowRequestPermissionRationale(PhoneSongs.PERMISSION) == false) open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", app.packageName, null)))
-        scope.launch { music = findMusic(app) }
+        scope.launch { music = findMusic(app) ?: music }
     }
     val ready = setup is Setup.Ready
     LaunchedEffect(owner, ready) {
-        if (ready) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { music = findMusic(app) }
+        if (ready) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { music = findMusic(app) ?: music }
     }
     val update by app.updates.progress.collectAsState()
     LaunchedEffect(owner) { owner.repeatOnLifecycle(Lifecycle.State.STARTED) { app.updates.checkIfDue() } }
@@ -204,7 +213,7 @@ private fun Screen(app: App, openRufin: () -> Unit, open: (Intent) -> Unit) {
             else if (source != null && signing != SigningIn.Working) {
                 signing = SigningIn.Working
                 scope.launch {
-                    signing = try { app.music.signIn(source, address, user, password); music = findMusic(app); SigningIn.Idle } catch (failure: MusicTrouble) {
+                    signing = try { app.music.signIn(source, address, user, password); music = findMusic(app) ?: music; SigningIn.Idle } catch (failure: MusicTrouble) {
                         SigningIn.Failed(failure.message.orEmpty().ifEmpty { if (source.kind == MusicKind.Plex) "Your Plex server doesn't answer. Check that your phone can reach it." else "Nothing answers at that address. Check it, and that your phone can reach it." })
                     } catch (failure: Exception) {
                         // Plex's sign-in comes from Rufin, which may be away.
@@ -213,7 +222,7 @@ private fun Screen(app: App, openRufin: () -> Unit, open: (Intent) -> Unit) {
                     }
                 }
             }
-        }, onSignOut = { (music as? Music.SignedIn)?.let { app.music.signOut(it.source.id) }; scope.launch { music = findMusic(app) } }) {
+        }, onSignOut = { (music as? Music.SignedIn)?.let { app.music.signOut(it.source.id) }; scope.launch { music = findMusic(app) ?: music } }) {
         when (val now = update) {
             is Update.Available -> if (now.release.app != null) app.updates.load(now.release) else open(Intent(Intent.ACTION_VIEW, Uri.parse(Updates.PAGE)))
             is Update.Loaded -> open(app.updates.install(now))
@@ -233,9 +242,10 @@ fun SetupScreen(setup: Setup, watch: Watch, port: String, onPort: (String) -> Un
         Column(Modifier.widthIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Rufin Wear", style = MaterialTheme.typography.headlineMedium)
             Text("Connects your watch to Rufin on this phone.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (waiting) UpdateStep(watch, version, update, onUpdate)
+            // The cards are always all there and in this order, so that none moves while it is read or tapped.
+            UpdateStep(watch, version, update, onUpdate)
             when (setup) {
-                Setup.Checking -> Step("Looking for Rufin…", "")
+                Setup.Checking -> Step("Looking for Rufin…", "Checking that your watch can control it. This takes only a moment.")
                 Setup.NoRufin -> Step("Install Rufin", "Rufin isn't on this phone yet.") { Button(openRufin) { Text("Get Rufin") } }
                 Setup.NoController -> {
                     Step("Turn on Rufin's Controller", "In Rufin, open the Controller page in the settings and switch on Enable Controller. " +
@@ -252,22 +262,23 @@ fun SetupScreen(setup: Setup, watch: Watch, port: String, onPort: (String) -> Un
                 is Setup.Broken -> Step("Rufin reported a problem", setup.message) { Button(openRufin) { Text("Open Rufin") } }
             }
             when (watch) {
-                Watch.Checking -> Step("Looking for your watch…", "")
+                Watch.Checking -> Step("Looking for your watch…", "This takes only a moment.")
                 is Watch.Ready -> Step("Watch ready", "Open Rufin Wear on ${watch.name}.")
                 is Watch.WithoutApp -> Step("Rufin Wear isn't on your watch yet", "${watch.name} is connected. Install the watch app below. This changes by itself once the app is there.")
                 Watch.None -> Step("No watch connected", "Check that your Wear OS watch is on, nearby and paired with this phone.")
             }
-            if (setup is Setup.Ready) MusicStep(music, signing, onSignIn, onSignOut)
-            if (watch !is Watch.Checking) InstallStep(watch, waiting, install, onInstall)
-            if (!waiting) UpdateStep(watch, version, update, onUpdate)
+            MusicStep(music, setup is Setup.Ready, signing, onSignIn, onSignOut)
+            InstallStep(watch, waiting, install, onInstall)
         }
     }
 }
 
 /** The sign-in to the server the watch's own songs come from. Of use only for offline listening, so it stays small until it is opened. */
 sealed interface Music {
-    /** Rufin isn't ready, or has no music yet. */
+    /** Rufin hasn't told yet. */
     data object Unknown : Music
+    /** Rufin has no music yet. */
+    data object None : Music
     data class Unsupported(val source: String) : Music
     data class SignedOut(val source: MusicSource) : Music
     data class SignedIn(val source: MusicSource, val user: String) : Music
@@ -280,25 +291,27 @@ sealed interface SigningIn {
     data class Failed(val reason: String) : SigningIn
 }
 
-private suspend fun findMusic(app: App): Music = try {
+/** Null when Rufin doesn't answer. */
+private suspend fun findMusic(app: App): Music? = try {
     val source = app.music.source()
     val signIn = app.store.musicSignIns.firstOrNull { it.source == source?.id }
     when {
-        source == null -> Music.Unknown
+        source == null -> Music.None
         source.kind == null -> Music.Unsupported(source.name)
         if (source.kind == MusicKind.Local) app.songs.allowed else signIn != null -> Music.SignedIn(source, signIn?.user.orEmpty())
         else -> Music.SignedOut(source)
     }
 } catch (failure: Exception) {
     if (failure is CancellationException) throw failure
-    Music.Unknown
+    null
 }
 
 @Composable
-private fun MusicStep(music: Music, signing: SigningIn, signIn: (address: String, user: String, password: String) -> Unit, signOut: () -> Unit) {
+private fun MusicStep(music: Music, ready: Boolean, signing: SigningIn, signIn: (address: String, user: String, password: String) -> Unit, signOut: () -> Unit) {
     val title = "Listen without your phone"
     when (music) {
-        Music.Unknown -> {}
+        Music.Unknown -> Step(title, "Save songs to your watch and play them there through your headphones. " + if (ready) "Looking for your music in Rufin…" else "You can set this up once Rufin is connected.")
+        Music.None -> Step(title, "Save songs to your watch and play them there through your headphones. For that, add your music in Rufin first.")
         is Music.Unsupported -> Step(title, "Songs from “${music.source}” can't be saved to your watch. Rufin gives other apps no way to get songs from its plugins or from your other devices.")
         is Music.SignedIn -> {
             val from = when {
@@ -363,7 +376,8 @@ private fun UpdateStep(watch: Watch, version: String, update: Update, onUpdate: 
         else -> null
     }
     val onWatch = when (watch) {
-        Watch.Checking, Watch.None -> "no watch connected"
+        Watch.Checking -> "looking for your watch…"
+        Watch.None -> "no watch connected"
         is Watch.WithoutApp -> "not installed"
         is Watch.Ready -> when (watch.app) {
             WatchApp.Same -> version
@@ -374,22 +388,23 @@ private fun UpdateStep(watch: Watch, version: String, update: Update, onUpdate: 
     }
     Step(if (newest == null) "Updates" else "Rufin Wear ${newest.version} is available", "Phone app: $version\nWatch app: $onWatch") {
         val text = MaterialTheme.typography.bodyMedium
-        if (newest != null) Text("Update the phone app first. Then open it again to update the watch app.", style = text)
+        if (newest != null) Text("Update the phone app first, then the watch app.", style = text)
         when (update) {
             Update.Unchecked, Update.Checking -> Text("Checking for updates…", style = text)
-            Update.Current -> Text(if ((watch as? Watch.Ready)?.app == WatchApp.Older) "The phone app is up to date. Update the watch app above." else "You have the latest version.", style = text)
+            Update.Current -> Text(if ((watch as? Watch.Ready)?.app == WatchApp.Older) "The phone app is up to date. Update the watch app below." else "You have the latest version.", style = text)
             Update.NotChecked -> Text("Couldn't check for updates. Try again later.", style = text)
             is Update.Available -> {
                 update.problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = text) }
                 Button(onUpdate) { Text(if (update.release.app != null) "Update phone app" else "Open download page") }
             }
-            is Update.Loading -> Text("Downloading… ${update.percent}%", style = text)
+            is Update.Loading -> Button({}, enabled = false) { Text("Downloading… ${update.percent}%") }
             is Update.Loaded -> {
                 Text("Android may ask you to allow installs from Rufin Wear.", style = text)
                 Button(onUpdate) { Text("Install") }
             }
         }
-        if (update == Update.Current || update == Update.NotChecked) TextButton(onUpdate) { Text("Check for updates") }
+        // There while it checks too, so that the card keeps its height.
+        if (newest == null) TextButton(onUpdate, enabled = update == Update.Current || update == Update.NotChecked) { Text("Check for updates") }
     }
 }
 

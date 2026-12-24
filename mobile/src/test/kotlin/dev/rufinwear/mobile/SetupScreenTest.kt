@@ -88,6 +88,28 @@ class SetupScreenTest {
 
     private val home = MusicSource("id", "Home", "https://music.example", "ada", MusicKind.Navidrome)
 
+    @Test fun `the cards keep their places`() {
+        var setup by mutableStateOf<Setup>(Setup.Checking)
+        var watch by mutableStateOf<Watch>(Watch.Checking)
+        var update by mutableStateOf<Update>(Update.Checking)
+        var music by mutableStateOf<Music>(Music.Unknown)
+        ui.setContent { MaterialTheme { SetupScreen(setup, watch, "1717", {}, {}, version = "0.9.0", update = update, music = music) } }
+        fun top(text: String) = ui.onNodeWithText(text, substring = true).fetchSemanticsNode().positionInRoot.y
+        fun tops(vararg texts: String) = texts.map(::top).also { assertEquals("in this order", it.sorted(), it) }
+        val first = tops("Phone app: 0.9.0", "Looking for Rufin…", "Looking for your watch…", "Listen without your phone", "Install the watch app")
+        shot("cards-loading")
+        setup = Setup.Ready("Pixel"); watch = Watch.Ready("Pixel Watch", WatchApp.Same); update = Update.Current
+        assertEquals("nothing moves once all is found", first.take(4), tops("Phone app: 0.9.0", "Connected to Rufin", "Watch ready", "Listen without your phone"))
+        music = Music.SignedIn(home, "ada"); shot("cards-ready")
+        val ready = tops("Phone app: 0.9.0", "Connected to Rufin", "Watch ready", "Listen without your phone", "Reinstall or update the watch app")
+        update = Update.Checking
+        assertEquals("nor while it checks for updates", ready, tops("Phone app: 0.9.0", "Connected to Rufin", "Watch ready", "Listen without your phone", "Reinstall or update the watch app"))
+        update = Update.Available(Release("1.0.0", null)); shot("cards-update")
+        assertEquals("nor when there is one", ready, tops("Phone app: 0.9.0", "Connected to Rufin", "Watch ready", "Listen without your phone", "Reinstall or update the watch app"))
+        setup = Setup.NoController
+        tops("Phone app: 0.9.0", "Turn on Rufin's Controller", "Watch ready", "Listen without your phone")
+    }
+
     @Test fun `each kind of source is asked for no more than it needs`() {
         var source by mutableStateOf(home.copy(kind = MusicKind.Plex, name = "Plex"))
         var asked = 0

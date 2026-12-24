@@ -5,12 +5,16 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -78,24 +82,28 @@ class RufinClient(private val store: SignInStore) {
     /** The data of each server-sent event named [event] on [path], until the connection ends. */
     fun events(path: String, event: String): Flow<String> = flow {
         val call = streaming.newCall(request(path))
-        currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
-        call.await().checked().use { response ->
-            val source = response.body.source()
-            var name = ""
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val line = try {
-                    source.readUtf8Line()
-                } catch (failure: IOException) {
+        coroutineScope {
+            // A quiet stream holds its reader until the connection is closed, so that has to happen as soon as nobody follows it.
+            val closer = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { call.cancel() } }
+            call.await().checked().use { response ->
+                val source = response.body.source()
+                var name = ""
+                while (true) {
                     currentCoroutineContext().ensureActive()
-                    throw Unreachable(failure)
-                } ?: break
-                when {
-                    line.startsWith("event:") -> name = line.substring(6).trim()
-                    line.startsWith("data:") && name == event -> emit(line.substring(5))
-                    line.isEmpty() -> name = ""
+                    val line = try {
+                        source.readUtf8Line()
+                    } catch (failure: IOException) {
+                        currentCoroutineContext().ensureActive()
+                        throw Unreachable(failure)
+                    } ?: break
+                    when {
+                        line.startsWith("event:") -> name = line.substring(6).trim()
+                        line.startsWith("data:") && name == event -> emit(line.substring(5))
+                        line.isEmpty() -> name = ""
+                    }
                 }
             }
+            closer.cancel()
         }
     }.flowOn(Dispatchers.IO)
 
