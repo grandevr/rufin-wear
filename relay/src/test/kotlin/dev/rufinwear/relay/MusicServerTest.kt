@@ -181,6 +181,21 @@ class MusicServerTest {
         } finally { server.stop(0) }
     }
 
+    @Test fun `a share is asked at the address that was typed, not only at Rufin's`() {
+        val share = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val here = "http://127.0.0.1:${share.address.port}"
+        share.createContext("/") { call -> if (call.requestMethod == "PROPFIND") { call.sendResponseHeaders(207, -1); call.close() } else { call.responseHeaders.add("Content-Type", "audio/flac"); call.sendResponseHeaders(200, 0); call.responseBody.use { it.write(call.requestURI.path.toByteArray()) } } }
+        val rufin = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/api/details") { call -> call.json("""{"sections":[{"fields":[{"copy":true,"value":"http://127.0.0.1:9/dav/A%20b/c.flac"}]}]}""") }
+        }
+        share.start(); rufin.start()
+        val music = MusicServer(RufinClient(object : SignInStore { override var signIn: SignIn? = SignIn.Token("t"); override val address = "http://127.0.0.1:${rufin.address.port}" }), store, folder, scope)
+        try {
+            runBlocking { music.signIn(MusicSource("nas", "NAS", "http://127.0.0.1:9/dav/", "ada", MusicKind.Webdav), "$here/music", "ada", "x") }
+            assertEquals("/music/A b/c.flac", runBlocking { music.part("rufin:source/track/nas/file%3A1", Quality.Original, 0) }.bytes.decodeToString())
+        } finally { share.stop(0); rufin.stop(0) }
+    }
+
     @Test fun `files are made smaller before they are given out`() {
         val file = File.createTempFile("rufin", ".flac").apply { writeBytes(song) }
         var small = true

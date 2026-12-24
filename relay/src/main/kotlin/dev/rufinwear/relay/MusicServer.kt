@@ -92,7 +92,9 @@ class MusicServer(private val client: RufinClient, private val store: MusicStore
     suspend fun signIn(source: MusicSource, address: String, user: String, password: String) {
         val kind = source.kind ?: throw MusicTrouble(Problem.SongRefused)
         val full = address.trim().let { if ("://" in it || kind == MusicKind.Plex) it else if (kind == MusicKind.Smb) "smb://$it" else "https://$it" }
-        val asked = MusicSignIn(source.id, if (kind.files) full else full.trimEnd('/'), user.trim(), kind = kind, access = source.access)
+        // Rufin tells where files are by its own address, which may not be the one typed here.
+        val access = if (kind.files) source.access.copy(otherAddresses = (source.access.otherAddresses + source.address).filter { it.isNotEmpty() && it != full }.distinct()) else source.access
+        val asked = MusicSignIn(source.id, if (kind.files) full else full.trimEnd('/'), user.trim(), kind = kind, access = access)
         val signIn = when (kind) {
             MusicKind.Navidrome, MusicKind.Subsonic -> {
                 val salt = ByteArray(12).also(SecureRandom()::nextBytes).hex()
