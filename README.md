@@ -31,13 +31,18 @@ You can also install the watch app with [Wear Installer 2](https://freepoc.org/w
 
 ## Listen without your phone
 
-You can save albums, playlists and songs to your watch and play them there through Bluetooth headphones. This works when Rufin plays from Navidrome or another Subsonic server.
+You can save albums, playlists and songs to your watch and play them there through Bluetooth headphones.
 
-1. In Rufin Wear on your phone, find **Listen without your phone** and tap **Set up**. The address and username are filled in from Rufin, so you only add your password. The password itself isn't stored.
+1. In Rufin Wear on your phone, find **Listen without your phone**. What it asks for depends on where Rufin plays from:
+   - **Navidrome, Subsonic, Jellyfin or Emby:** your password. It isn't stored.
+   - **Plex:** nothing, but Plex allows this only with Plex Pass.
+   - **WebDAV or SMB shares:** the password of the share, which is kept on your phone.
+   - **Music on your phone:** permission to read it.
 2. On your watch, hold an album, playlist or song and choose **Save to watch**, or open an album or playlist and tap the download button.
 3. Your saved music is under **On this watch** in the library, and it is offered when your phone is out of reach.
 
-- Saving is much faster when your watch is on Wi-Fi and can reach your server. Otherwise the songs come over your phone, which takes a while for a whole album.
+- Saving is much faster when your watch is on Wi-Fi and can reach your server. Otherwise the songs come over your phone, which takes a while for a whole album. Songs from shares and from your phone always do.
+- Songs from Rufin's plugins and from your other devices can't be saved, because Rufin doesn't pass them on.
 - Lyrics are saved too, where there are any.
 - If a playlist changed, open it under **On this watch** and tap **Check for changes**.
 - Choose between smaller files and better sound in **Settings**.
