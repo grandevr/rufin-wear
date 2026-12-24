@@ -11,6 +11,9 @@ import kotlin.reflect.KProperty
 /** What a swipe on the player can open. A swipe to the left always opens the library, which leads to these settings. */
 enum class Swipe { Queue, Lyrics, Menu, Devices }
 
+/** The buttons under the player. [Continue] is there only while another device is controlled. */
+enum class Button { Devices, Lyrics, Volume, Queue, Menu, Continue }
+
 /** What the person chose on this watch. */
 class Settings(context: Context) {
     private val file = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -26,12 +29,28 @@ class Settings(context: Context) {
     var swipeRight by Chosen("swipe-left", Swipe.Lyrics)
     var swipeDown by Chosen("swipe-down", Swipe.Menu)
 
-    private var hide by mutableStateOf(file.getBoolean(HIDE_ICONS, false))
+    private var hidden by mutableStateOf(readHidden())
 
-    /** Whether the player leaves out the buttons for what a swipe opens too. */
-    var hideIcons: Boolean
-        get() = hide
-        set(value) { hide = value; file.edit { putBoolean(HIDE_ICONS, value) } }
+    private fun readHidden(): Set<Button> {
+        val stored = file.getStringSet(HIDDEN, null)
+        if (stored != null) return Button.entries.filter { it.name in stored }.toSet()
+        // Up to 0.6.2 one switch hid the buttons for whatever a swipe opened.
+        if (!file.getBoolean(HIDE_ICONS, false)) return UNCHOSEN
+        val swiped = swiped()
+        return UNCHOSEN + Button.entries.filter { button -> swiped.any { it.name == button.name } }
+    }
+
+    private fun swiped() = setOf(swipeUp, swipeRight, swipeDown)
+
+    /** Whether the playback menu's button stays whatever was chosen: without a swipe to it, nothing else leads there. */
+    val menuNeeded get() = Swipe.Menu !in swiped()
+
+    fun shows(button: Button) = button !in hidden || (button == Button.Menu && menuNeeded)
+
+    fun show(button: Button, shown: Boolean) {
+        hidden = if (shown) hidden - button else hidden + button
+        file.edit { putStringSet(HIDDEN, hidden.map { it.name }.toSet()) }
+    }
 
     private var skip by mutableIntStateOf(file.getInt(SKIP, 20))
 
@@ -49,7 +68,9 @@ class Settings(context: Context) {
 
     companion object {
         val SKIPS = listOf(5, 10, 15, 20, 30, 45, 60, 90, 120)
+        private val UNCHOSEN = setOf(Button.Lyrics, Button.Queue)
         private const val HIDE_ICONS = "hide-icons"
+        private const val HIDDEN = "hidden-buttons"
         private const val LYRICS_AWAKE = "lyrics-awake"
         private const val SKIP = "skip-seconds"
     }

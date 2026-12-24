@@ -95,12 +95,9 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
                         fun back() { done(); toPlayer() }
                         // Rufin Connect doesn't tell another device's queue.
                         when (if (swipe == Swipe.Queue && remote.peer != null) Swipe.Menu else swipe) {
-                            Swipe.Queue -> {
-                                val playing = remote.state?.playback
-                                QueueScreen(model, listOf(playing?.uri, playing?.queuePosition, playing?.queueTotal, playing?.queueRevision), ::back)
-                            }
+                            Swipe.Queue -> QueueScreen(model, remote.state?.playback, ::back)
                             Swipe.Lyrics -> LyricsScreen(model, remote, cover.value, dimmed.value)
-                            Swipe.Menu -> MoreScreen(model, remote, { go(QUEUE) }, { go(LYRICS) }, { go(SETTINGS) }, ::back)
+                            Swipe.Menu -> MoreScreen(model, remote, { go(QUEUE) }, { go(LYRICS) }, { go(DEVICES) }, { go(SETTINGS) }, ::back)
                             Swipe.Devices -> DevicesScreen(model, remote, ::back)
                         }
                     }
@@ -110,6 +107,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
                             Home(model, remote, cover.value, seed.value, dimmed.value, pager, PlayerActions(
                                 queue = { go(QUEUE) },
                                 lyrics = { go(LYRICS) },
+                                volume = { go(VOLUME) },
                                 devices = { go(DEVICES) },
                                 more = { go(MORE) },
                                 up = { open(model.settings.swipeUp, false) },
@@ -123,15 +121,13 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
                         Sheet(covered, fromTop, ::close) { Target(last, ::close) }
                     }
                 }
-                composable(QUEUE) {
-                    val playing = remote.state?.playback
-                    RemoteTheme(seed.value) { QueueScreen(model, listOf(playing?.uri, playing?.queuePosition, playing?.queueTotal, playing?.queueRevision), ::toPlayer) }
-                }
+                composable(QUEUE) { RemoteTheme(seed.value) { QueueScreen(model, remote.state?.playback, ::toPlayer) } }
                 composable(LYRICS) { RemoteTheme(seed.value) { LyricsScreen(model, remote, cover.value, dimmed.value) } }
                 composable(DEVICES) { RemoteTheme(seed.value) { DevicesScreen(model, remote, ::toPlayer) } }
                 composable(MORE) {
-                    RemoteTheme(seed.value) { MoreScreen(model, remote, { go(QUEUE) }, { go(LYRICS) }, { go(SETTINGS) }, ::toPlayer) }
+                    RemoteTheme(seed.value) { MoreScreen(model, remote, { go(QUEUE) }, { go(LYRICS) }, { go(DEVICES) }, { go(SETTINGS) }, ::toPlayer) }
                 }
+                composable(VOLUME) { RemoteTheme(seed.value) { VolumeScreen(model, remote) } }
                 composable(SETTINGS) { RemoteTheme(seed.value) { SettingsScreen(model.settings) } }
                 composable("$BROWSE/{page}/{title}/{query}") { entry ->
                     val arguments = entry.arguments!!
@@ -193,6 +189,7 @@ private const val PLAYER = 1
 private const val HOME = "home"
 private const val QUEUE = "queue"
 private const val LYRICS = "lyrics"
+private const val VOLUME = "volume"
 private const val DEVICES = "devices"
 private const val MORE = "more"
 private const val SETTINGS = "settings"

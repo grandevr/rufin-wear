@@ -80,9 +80,9 @@ import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ProgressIndicatorDefaults
 import androidx.wear.compose.material3.Text
 import dev.rufinwear.protocol.Status
+import dev.rufinwear.wear.Button
 import dev.rufinwear.wear.Remote
 import dev.rufinwear.wear.RemoteModel
-import dev.rufinwear.wear.Swipe
 import dev.rufinwear.wear.time
 import kotlin.math.PI
 import kotlin.math.abs
@@ -91,7 +91,7 @@ import kotlin.math.sin
 import kotlinx.coroutines.delay
 
 /** Where the player's buttons lead. */
-class PlayerActions(val queue: () -> Unit, val lyrics: () -> Unit, val devices: () -> Unit, val more: () -> Unit, val up: () -> Unit,
+class PlayerActions(val queue: () -> Unit, val lyrics: () -> Unit, val volume: () -> Unit, val devices: () -> Unit, val more: () -> Unit, val up: () -> Unit,
     val down: () -> Unit, val library: () -> Unit)
 
 /**
@@ -111,6 +111,9 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
     var turned by remember { mutableFloatStateOf(0f) }
     var volumeShown by remember { mutableIntStateOf(0) }
     var volumeVisible by remember { mutableStateOf(false) }
+    val position by produceState(remote.position(model.clock()), remote, ambient) {
+        while (true) { value = remote.position(model.clock()); delay(if (ambient) 60_000L else 500L) }
+    }
     LaunchedEffect(volumeShown) { if (volumeShown > 0) { volumeVisible = true; delay(1_400); volumeVisible = false } }
 
     BoxWithConstraints(Modifier.fillMaxSize()
@@ -147,46 +150,67 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
             Nothing(peer?.name, actions)
         } else Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             // Under the time.
-            Spacer(Modifier.height(height * (if (large) 0.165f else 0.155f)))
+            Spacer(Modifier.height(height * (if (large) 0.155f else 0.14f)))
             Text(playback.title, Modifier.padding(horizontal = width * 0.165f).fillMaxWidth()
                 .then(if (ambient) Modifier else Modifier.basicMarquee(iterations = 3, spacing = MarqueeSpacing(28.dp))),
                 style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, maxLines = 1,
                 overflow = if (ambient) TextOverflow.Ellipsis else TextOverflow.Clip)
-            val at = sought
-            Text(if (at == null) playback.artist else "${time((at * playback.durationMs).toLong())} / ${time(playback.durationMs)}", Modifier.padding(horizontal = width * 0.13f), style = MaterialTheme.typography.bodySmall,
+            Text(playback.artist, Modifier.padding(horizontal = width * 0.13f), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(Modifier.weight(1f).fillMaxWidth(), Arrangement.spacedBy(if (large) 8.dp else 4.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+            // Clear of the artist above and the time below, however little room is left.
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = if (large) 6.dp else 4.dp, bottom = if (large) 3.dp else 2.dp), Alignment.Center) {
+                // The ring stays round when the lines around it leave it less than it would take.
+                val ring = minOf(if (large) 88.dp else 76.dp, maxHeight)
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(if (large) 8.dp else 4.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
                 val seekable = !ambient && (peer != null || playback.canSeek)
                 val side = if (large) 54.dp else 48.dp
                 Side(Icons.Rounded.SkipPrevious, "Previous", side, ambient, model::previous, "Back $seconds seconds", { model.skip(false) }.takeIf { seekable })
-                PlayButton(model, remote, if (large) 88.dp else 76.dp, ambient, sought) { sought = it }
+                PlayButton(model, remote, position, ring, ambient, sought) { sought = it }
                 Side(Icons.Rounded.SkipNext, "Next", side, ambient, model::next, "Forward $seconds seconds", { model.skip(true) }.takeIf { seekable })
+                }
             }
-            // The device's name takes the place of the buttons' labels: it says where the sound is.
+            // Where the song is, and on which device the sound is. Another device tells only the latter.
             val where = peer?.name ?: playback.castingTo
-            if (where != null) Text("On $where", Modifier.padding(horizontal = 40.dp), style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // An always-on screen is drawn once a minute, too seldom for a time.
+            val timed = !ambient && playback.durationMs > 0 && !playback.live
+            val at = sought?.let { (it * playback.durationMs).toLong() } ?: position
+            // The raised buttons at the two ends leave room for one short line, so a device's name takes the length's place.
+            val line = when {
+                !timed -> where?.let { "On $it" }
+                where == null || sought != null -> "${time(at)} / ${time(playback.durationMs)}"
+                else -> "${time(at)} · $where"
+            }
+            if (line != null) Text(line, Modifier.padding(horizontal = if (large) 52.dp else 46.dp), style = MaterialTheme.typography.labelSmall,
+                color = if (where != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             // Along the round edge, so four fit.
             val settings = model.settings
-            val swiped = if (settings.hideIcons) setOf(settings.swipeUp, settings.swipeRight, settings.swipeDown) else emptySet()
             val ways = buildList<@Composable (Modifier) -> Unit> {
-                if (Swipe.Devices !in swiped) add { Way(Icons.Rounded.Devices, "Devices", it, peer != null || playback.castingTo != null, actions.devices) }
-                if (Swipe.Lyrics !in swiped) add { Way(Icons.Rounded.Lyrics, "Lyrics", it, onClick = actions.lyrics) }
-                if (peer != null) add { Way(Icons.Rounded.PhoneAndroid, "Continue on phone", it) { model.continueHere(peer.id) } }
-                else if (Swipe.Queue !in swiped) add { Way(Icons.AutoMirrored.Rounded.QueueMusic, "Queue", it, onClick = actions.queue) }
-                if (Swipe.Menu !in swiped) add { Way(Icons.Rounded.MoreHoriz, "More", it, onClick = actions.more) }
+                if (settings.shows(Button.Devices)) add { Way(Icons.Rounded.Devices, "Devices", it, peer != null || playback.castingTo != null, onClick = actions.devices) }
+                if (settings.shows(Button.Lyrics)) add { Way(Icons.Rounded.Lyrics, "Lyrics", it, glyph = 21.dp, onClick = actions.lyrics) }
+                if (settings.shows(Button.Volume)) add { Way(Icons.AutoMirrored.Rounded.VolumeUp, "Set volume", it, onClick = actions.volume) }
+                if (peer != null) { if (settings.shows(Button.Continue)) add { Way(Icons.Rounded.PhoneAndroid, "Continue on phone", it) { model.continueHere(peer.id) } } }
+                else if (settings.shows(Button.Queue)) add { Way(Icons.AutoMirrored.Rounded.QueueMusic, "Queue", it, onClick = actions.queue) }
+                if (settings.shows(Button.Menu)) add { Way(Icons.Rounded.MoreHoriz, "More", it, onClick = actions.more) }
             }
-            val way = if (large) 46.dp else 40.dp
-            Row(Modifier.alpha(if (ambient) 0f else 1f).padding(bottom = height * 0.065f).height(way)) {
+            // Five only fit a little smaller, and further up the sides.
+            val many = ways.size > 4
+            val way = if (large) { if (many) 40.dp else 46.dp } else { if (many) 34.dp else 40.dp }
+            Row(Modifier.alpha(if (ambient) 0f else 1f).padding(bottom = height * 0.058f).height(way)) {
                 ways.forEachIndexed { index, button ->
-                    val edge = ways.size > 2 && (index == 0 || index == ways.lastIndex)
-                    button(if (edge) Modifier.offset(y = if (large) (-16).dp else (-14).dp).size(way) else Modifier.size(way))
+                    val fromEnd = minOf(index, ways.lastIndex - index)
+                    val rise = when {
+                        ways.size <= 2 -> 0.dp
+                        fromEnd == 0 -> if (many) { if (large) 30.dp else 26.dp } else { if (large) 16.dp else 14.dp }
+                        fromEnd == 1 && many -> 4.dp
+                        else -> 0.dp
+                    }
+                    button(Modifier.offset(y = -rise).size(way))
                 }
             }
         }
         // Which ways a swipe up or down leads; the dots below tell of those to the sides.
         if (!ambient) {
-            Hint(Icons.Rounded.KeyboardArrowDown, Modifier.align(Alignment.TopCenter).padding(top = height * 0.105f))
+            Hint(Icons.Rounded.KeyboardArrowDown, Modifier.align(Alignment.TopCenter).padding(top = height * 0.09f))
             Hint(Icons.Rounded.KeyboardArrowUp, Modifier.align(Alignment.BottomCenter).padding(bottom = height * 0.045f))
         }
         AnimatedVisibility(volumeVisible && !ambient, enter = fadeIn(), exit = fadeOut()) { VolumeArc(playback.volume) }
@@ -202,21 +226,19 @@ internal fun Backdrop(cover: ImageBitmap, shade: Float = 0f) {
 }
 
 @Composable
-private fun PlayButton(model: RemoteModel, remote: Remote, size: Dp, ambient: Boolean, sought: Float?, seeking: (Float?) -> Unit) {
+private fun PlayButton(model: RemoteModel, remote: Remote, position: Long, size: Dp, ambient: Boolean, sought: Float?, seeking: (Float?) -> Unit) {
     val playback = remote.playback
     val playing = playback.status == Status.Playing
-    val position by produceState(remote.position(model.clock()), remote, ambient) {
-        while (true) { value = remote.position(model.clock()); delay(if (ambient) 60_000L else 500L) }
-    }
     val icon = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow
-    val button = size - 22.dp
+    val button = size - 18.dp
     val haptics = LocalHapticFeedback.current
     Box(Modifier.size(size).ringSeek((playback.uri ?: playback.title).takeIf { playback.canSeek && playback.durationMs > 0 && !ambient }, button / size, seeking) {
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
         model.seekTo((it * playback.durationMs).toLong())
     }, Alignment.Center) {
         // The indicator keeps the first function it is given, so that one has to read what changes.
-        val played = rememberUpdatedState(if (playback.durationMs > 0) position.toFloat() / playback.durationMs else 0f)
+        val now by rememberUpdatedState(position)
+        val played = rememberUpdatedState(if (playback.durationMs > 0) now.toFloat() / playback.durationMs else 0f)
         val track = Color.White.copy(alpha = 0.22f)
         when {
             ambient -> Unit
@@ -245,9 +267,9 @@ private fun Hint(icon: ImageVector, modifier: Modifier) =
     Icon(icon, null, modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
-private fun Way(icon: ImageVector, label: String, modifier: Modifier, active: Boolean = false, onClick: () -> Unit) =
+private fun Way(icon: ImageVector, label: String, modifier: Modifier, active: Boolean = false, glyph: Dp = 24.dp, onClick: () -> Unit) =
     IconButton(onClick, modifier) {
-        Icon(icon, label, Modifier.size(24.dp), tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+        Icon(icon, label, Modifier.size(glyph), tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
     }
 
 @Composable
@@ -294,5 +316,5 @@ private fun VolumeArc(volume: Float?) = Box(Modifier.fillMaxSize().background(Co
 private val Pressed = RoundedCornerShape(34)
 
 private val SWIPE = 32.dp
-private const val CROWN_STEP = 40f
-private const val VOLUME_STEP = 0.04f
+internal const val CROWN_STEP = 40f
+internal const val VOLUME_STEP = 0.04f

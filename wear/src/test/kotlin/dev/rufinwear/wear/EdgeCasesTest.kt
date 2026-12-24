@@ -6,6 +6,7 @@ import android.graphics.Color
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
 import kotlin.math.PI
@@ -337,6 +338,85 @@ class EdgeCasesTest {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit().putString("swipe-left", "Devices").commit()
         assertEquals(dev.rufinwear.wear.Swipe.Devices, Settings(app).swipeRight)
+    }
+
+    private fun awaitShown(text: String) = ui.waitUntil(5_000) { Thread.sleep(20); ui.waitForIdle(); ui.onAllNodes(hasContentDescription(text)).fetchSemanticsNodes().isNotEmpty() }
+    private fun buttons() = listOf("Devices", "Lyrics", "Set volume", "Queue", "More").filter { ui.onAllNodes(hasContentDescription(it)).fetchSemanticsNodes().isNotEmpty() }
+
+    @Test fun `the player says where the song is, and another device's says only where it sounds`() {
+        val phone = Phone()
+        phone.state = phone.state.copy(playback = phone.state.playback.copy(status = Status.Paused, positionMs = 36_000))
+        val model = show(phone)
+        await("0:36 / 3:00")
+        phone.state = State(2, phone.state.playback, peers = listOf(dev.rufinwear.protocol.Peer("desk", "Desk", true, true, "Theirs", "Them")))
+        ui.waitUntil(5_000) { Thread.sleep(20); model.now.value.state!!.peers.isNotEmpty() }
+        model.control("desk")
+        await("On Desk")
+        assertEquals(0, ui.onAllNodes(hasText("/", substring = true)).fetchSemanticsNodes().size)
+    }
+
+    @Test fun `lyrics and queue have no button at first, and any button can be turned on or off`() {
+        show(Phone())
+        assertEquals(listOf("Devices", "Set volume", "More"), buttons())
+        java.io.File("build/screens").mkdirs()
+        picture().let { java.io.File("build/screens/default-228.png").outputStream().use { out -> Bitmap.createBitmap(it, 456, 456, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out) } }
+        val settings = Settings(RuntimeEnvironment.getApplication())
+        for (button in dev.rufinwear.wear.Button.entries) settings.show(button, false)
+        assertTrue("the menu keeps its button while no swipe opens it", !settings.menuNeeded && !settings.shows(dev.rufinwear.wear.Button.Menu))
+        settings.swipeDown = dev.rufinwear.wear.Swipe.Devices
+        assertTrue(settings.shows(dev.rufinwear.wear.Button.Menu))
+    }
+
+    @Test fun `one switch for swiped buttons is carried over to a switch each`() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("hide-icons", true).putString("swipe-up", "Devices").commit()
+        val settings = Settings(app)
+        assertEquals(listOf(dev.rufinwear.wear.Button.Volume, dev.rufinwear.wear.Button.Continue), dev.rufinwear.wear.Button.entries.filter(settings::shows))
+    }
+
+    @Test fun `the volume bar takes a tap and a drag`() {
+        val phone = Phone(); val model = show(phone)
+        ui.onAllNodes(hasContentDescription("Set volume")).onFirst().performClick(); awaitShown("Volume bar")
+        fun volume() = model.now.value.playback.volume!!
+        java.io.File("build/screens").mkdirs()
+        picture().let { java.io.File("build/screens/volume-bar-228.png").outputStream().use { out -> Bitmap.createBitmap(it, 456, 456, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out) } }
+        swipe { click(Offset(centerX, top + 14f)) }
+        assertEquals("the top of the bar is half", 0.5f, volume(), 0.02f)
+        // A point on the bar, by how far along it is from its left end.
+        fun TouchInjectionScope.on(share: Double): Offset {
+            val radius = width / 2f - 14f
+            return Offset(centerX - radius * cos(PI * share).toFloat(), centerY - radius * sin(PI * share).toFloat())
+        }
+        swipe { down(on(0.5)); for (step in 1..10) moveTo(on(0.5 + step * 0.04)); up() }
+        assertEquals(0.9f, volume(), 0.02f)
+        swipe { click(Offset(centerX, bottom - 14f)) }
+        assertEquals("the lower half isn't the bar", 0.9f, volume(), 0.02f)
+        swipe { down(on(0.2)); moveTo(Offset(left + 40f, centerY + 80f)); up() }
+        assertEquals("past the end stays there", 0f, volume(), 0.02f)
+        ui.waitUntil(5_000) { Thread.sleep(20); phone.asked.any { ((it as? Request.Do)?.command as? Command.Volume)?.value == 0f } }
+        assertEquals(1, ui.onAllNodes(hasContentDescription("Volume bar")).fetchSemanticsNodes().size)
+    }
+
+    @Test fun `a queue opened before shows at once, and follows changes while closed`() {
+        val rows = java.util.concurrent.atomic.AtomicReference("Queued first")
+        val slow = java.util.concurrent.atomic.AtomicBoolean(false)
+        val phone = object : Phone() {
+            override suspend fun answer(request: Request): Reply {
+                if (request !is Request.Queue) return super.answer(request)
+                if (slow.get()) delay(60_000)
+                return Reply.QueueRows(listOf(Row("q0", rows.get())), 0, 0, 1)
+            }
+        }
+        phone.state = phone.state.copy(playback = phone.state.playback.copy(queueRevision = 1, queueTotal = 1, queuePosition = 0))
+        val model = show(phone)
+        fun openQueue() = swipe { swipeUp(startY = bottom * 0.8f, endY = bottom * 0.2f) }
+        openQueue(); await("Queued first"); back(); awaitPlayer()
+        // Changed while it was closed: it is read without being opened.
+        rows.set("Queued anew")
+        phone.state = State(2, phone.state.playback.copy(queueRevision = 2))
+        ui.waitUntil(10_000) { Thread.sleep(20); ui.waitForIdle(); model.queued?.rows?.rows?.first()?.title == "Queued anew" }
+        slow.set(true)
+        openQueue(); await("Queued anew")
     }
 
     @Test fun `one stroke opens one screen`() {

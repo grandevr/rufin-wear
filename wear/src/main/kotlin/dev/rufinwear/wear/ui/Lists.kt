@@ -73,12 +73,14 @@ import dev.rufinwear.protocol.Mode
 import dev.rufinwear.protocol.Node
 import dev.rufinwear.protocol.Output
 import dev.rufinwear.protocol.Playable
+import dev.rufinwear.protocol.Playback
 import dev.rufinwear.protocol.Reply
 import dev.rufinwear.protocol.Request
 import dev.rufinwear.protocol.Row
 import dev.rufinwear.wear.RemoteModel
 import dev.rufinwear.wear.Trouble
 import dev.rufinwear.wear.line
+import dev.rufinwear.wear.order
 import dev.rufinwear.wear.trouble
 import kotlinx.coroutines.CancellationException
 
@@ -286,32 +288,39 @@ private fun PlayOptions(row: Row, dismiss: () -> Unit, play: (Playable, Mode, Bo
 }
 
 @Composable
-fun QueueScreen(model: RemoteModel, revision: Any, close: () -> Unit) {
-    var queue by remember { mutableStateOf<Reply.QueueRows?>(null) }
+fun QueueScreen(model: RemoteModel, playing: Playback?, close: () -> Unit) {
     var trouble by remember { mutableStateOf<Trouble?>(null) }
     var retries by remember { mutableIntStateOf(0) }
     val list = rememberTransformingLazyColumnState()
     var placed by remember { mutableStateOf(false) }
-    // The queue is read again when another track plays or its length changes.
-    LaunchedEffect(revision, retries) {
-        try { queue = model.ask(Request.Queue()) as Reply.QueueRows; trouble = null } catch (failure: Exception) {
+    // Read when opened; from then on the model reads it again as the queue changes.
+    LaunchedEffect(retries) {
+        try { model.readQueue(); trouble = null } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             trouble = failure.trouble()
         }
     }
-    val shown = queue
-    if (shown == null) return ScreenScaffold { trouble?.let { TroubleMessage(it, model::openOnPhone) { retries++ } } ?: Busy() }
-    LaunchedEffect(shown) {
+    // What was read before shows at once, unless the queue has been changed since: a tap would play another song.
+    // A list on the screen stays until the new one is there.
+    var shown by remember { mutableStateOf(model.queued?.takeIf { it.order == playing?.order }?.rows) }
+    val queued = model.queued
+    LaunchedEffect(queued) { if (queued != null && queued.order == playing?.order) shown = queued.rows }
+    val queue = shown
+    if (queue == null) return ScreenScaffold { trouble?.let { TroubleMessage(it, model::openOnPhone) { retries++ } } ?: Busy() }
+    // The phone's state knows the track that plays before the queue is read again.
+    val current = playing?.queuePosition ?: queue.current
+    LaunchedEffect(queue) {
         // It opens at the track that plays, and stays where the person scrolled to after that.
-        val current = shown.current?.minus(shown.first) ?: return@LaunchedEffect
-        if (!placed && current > 1) list.scrollToItem(current + 1)
+        val row = current?.minus(queue.first) ?: return@LaunchedEffect
+        if (placed || row !in queue.rows.indices) return@LaunchedEffect
+        if (row > 1) list.scrollToItem(row + 1)
         placed = true
     }
     ListScreen(list) { spec ->
-        item { ListHeader(Modifier.transformedHeight(this, spec)) { Text(if (shown.total == 0) "Queue is empty" else "Queue · ${shown.total}") } }
-        itemsIndexed(shown.rows, key = { _, row -> row.key }) { index, row ->
-            val position = shown.first + index
-            ListRow(row.title, { model.jump(position); close() }, spec, row.subtitle, selected = position == shown.current) {
+        item { ListHeader(Modifier.transformedHeight(this, spec)) { Text(if (queue.total == 0) "Queue is empty" else "Queue · ${queue.total}") } }
+        itemsIndexed(queue.rows, key = { _, row -> row.key }) { index, row ->
+            val position = queue.first + index
+            ListRow(row.title, { model.jump(position); close() }, spec, row.subtitle, selected = position == current) {
                 Cover(model, row.art, Icons.Rounded.MusicNote)
             }
         }

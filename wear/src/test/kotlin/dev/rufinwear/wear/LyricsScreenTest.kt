@@ -104,6 +104,9 @@ class LyricsScreenTest(private val size: Int) {
 
     private fun show(phone: Phone): RemoteModel {
         RuntimeEnvironment.setQualifiers("w${size}dp-h${size}dp-small-notlong-round-watch-xhdpi")
+        // These walks use the buttons that start off.
+        val settings = Settings(RuntimeEnvironment.getApplication())
+        for (button in listOf(Button.Lyrics, Button.Queue)) settings.show(button, true)
         val model = RemoteModel(phone, Settings(RuntimeEnvironment.getApplication()), Pins(RuntimeEnvironment.getApplication()))
         scope.launch { model.follow(MutableStateFlow(false)) }
         ui.setContent { RemoteApp(model, false) }

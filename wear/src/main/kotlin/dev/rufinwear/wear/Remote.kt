@@ -3,6 +3,9 @@ package dev.rufinwear.wear
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.LruCache
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.ViewModel
@@ -27,9 +30,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -75,6 +83,13 @@ data class Remote(
     }
 }
 
+/** What makes a queue another queue: what is in it, and in which order. */
+data class Order(val revision: Long, val total: Int, val shuffle: Boolean)
+
+val Playback.order get() = Order(queueRevision, queueTotal, shuffle)
+
+data class Queued(val order: Order?, val rows: Reply.QueueRows)
+
 data class Song(val peer: String?, val uri: String?, val title: String)
 
 /** [song] was at [ms] at the moment [since], and goes on from there when it [runs]. */
@@ -83,6 +98,13 @@ data class Place(val song: Song, val ms: Long, val since: Long, val runs: Boolea
 }
 
 class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins: Pins) : ViewModel() {
+    /** The queue as it was last read, with the order it was read in. It shows at once when it is opened again. */
+    var queued by mutableStateOf<Queued?>(null)
+        private set
+
+    private var queueOpened = false
+    private val queueReads = Mutex()
+
     private val remote = MutableStateFlow(Remote())
     val now: StateFlow<Remote> = remote.asStateFlow()
 
@@ -225,6 +247,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
     private val volumes = Channel<Pair<Float, String?>>(Channel.CONFLATED)
 
     init {
+        viewModelScope.launch { keepQueue() }
         viewModelScope.launch {
             for ((level, target) in volumes) {
                 try { link.get(Request.Do(Command.Volume(level), target)) } catch (failure: Exception) {
@@ -243,7 +266,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
         setVolume(level)
     }
 
-    private fun setVolume(level: Float) {
+    fun setVolume(level: Float) {
         val target = remote.value.target
         remote.update {
             if (target != null) it.copy(peerVolume = it.peerVolume + (target to level)) else guess { copy(volume = level) }(it)
@@ -282,6 +305,23 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
         act(done = "Pinned. Add the Favorites tile to see it.") {
             val cover = row.art?.let { (link.get(Request.Art(it, FavoritesTile.COVER)) as Reply.Image).bytes }
             pins.add(row, cover)
+        }
+    }
+
+    suspend fun readQueue() {
+        queueOpened = true
+        // One at a time, so an older answer never lands on a newer one.
+        queueReads.withLock {
+            val order = remote.value.state?.playback?.order
+            queued = Queued(order, link.get(Request.Queue()) as Reply.QueueRows)
+        }
+    }
+
+    /** Keeps a queue that was opened before up to date, shown or not, so it is right the next time. */
+    private suspend fun keepQueue() = remote.map { it.state?.playback?.run { order to queuePosition } }.distinctUntilChanged().collectLatest {
+        if (!queueOpened) return@collectLatest
+        try { readQueue() } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
         }
     }
 

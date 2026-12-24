@@ -1,6 +1,9 @@
-### Changed
+### New
 
-- **The library is now to the right.** Swipe left from the player to open it, and swipe right for lyrics. Your own choice for that side is kept.
+- **Song time on the player.** It shows where the song is and how long it is.
+- **Volume bar.** A new button opens a curved bar you can drag or tap.
+- **Your choice of buttons.** Turn each player button on or off in Settings. Lyrics and queue start off.
+- **Faster queue.** Once opened, it shows right away the next time.
 
 ### Coming from 0.5.0 or earlier
 
