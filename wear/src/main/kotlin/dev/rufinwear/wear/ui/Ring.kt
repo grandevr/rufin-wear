@@ -73,6 +73,6 @@ fun Modifier.ringSeek(song: Any?, button: Float, move: (Float?) -> Unit, seek: (
 /** How far round this is, clockwise from the top, from 0 to 1. */
 private fun Offset.turn(): Float = ((atan2(x, -y) / (2 * PI)).toFloat()).mod(1f)
 
-/** A finger covers more than the ring, so a drag may start this far inside of it, or outside. */
-private const val GRIP = 0.6f
+/** A finger covers more than the ring, so a drag may start this far inside of it, or outside. Further in, swipes start. */
+private const val GRIP = 0.76f
 private const val REACH = 1.2f

@@ -27,6 +27,7 @@ internal fun playback(json: JsonObject): Playback {
             "paused" -> Status.Paused
             else -> Status.Playing
         },
+        loading = json.text("state") in setOf("resolving", "buffering", "loading"),
         title = track?.text("title").orEmpty(),
         artist = track?.text("artist").orEmpty(),
         album = track?.text("album").orEmpty(),

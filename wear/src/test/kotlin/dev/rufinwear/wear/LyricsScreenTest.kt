@@ -23,7 +23,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeUp
 import dev.rufinwear.protocol.Command
 import dev.rufinwear.protocol.LyricLine
@@ -179,7 +179,7 @@ class LyricsScreenTest(private val size: Int) {
 
     @Test fun `plays on a chosen device only when asked to`() {
         val phone = Phone(); show(phone); await("Slow Tide")
-        fun albums() { ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeLeft() }; ui.waitForIdle(); tapRow("Albums"); await("Harbour Lights") }
+        fun albums() { ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeRight() }; ui.waitForIdle(); tapRow("Albums"); await("Harbour Lights") }
         fun hold() { ui.onAllNodes(hasText("Harbour Lights")).onLast().performTouchInput { longClick() }; ui.waitForIdle() }
         albums(); hold(); await("Play next"); tapRow("Play on…"); await("Desktop"); shot("play-on"); tap("Desktop")
         until("it plays there") { phone.asked.any { it is Request.PlayOn } }
@@ -192,7 +192,7 @@ class LyricsScreenTest(private val size: Int) {
 
     @Test fun `an album is pinned and taken off again`() {
         val phone = Phone(); val model = show(phone); await("Slow Tide")
-        ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeLeft() }; ui.waitForIdle(); tapRow("Albums"); await("Harbour Lights")
+        ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeRight() }; ui.waitForIdle(); tapRow("Albums"); await("Harbour Lights")
         for ((label, count) in listOf("Pin to tile" to 1, "Remove from tile" to 0)) {
             ui.onAllNodes(hasText("Harbour Lights")).onLast().performTouchInput { longClick() }; ui.waitForIdle()
             await("Play next"); tapRow(label); until(label) { model.pins.rows.size == count }

@@ -3,6 +3,7 @@ package dev.rufinwear.wear.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.background
@@ -23,16 +24,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,9 +49,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -74,11 +82,16 @@ import androidx.wear.compose.material3.Text
 import dev.rufinwear.protocol.Status
 import dev.rufinwear.wear.Remote
 import dev.rufinwear.wear.RemoteModel
+import dev.rufinwear.wear.Swipe
 import dev.rufinwear.wear.time
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlinx.coroutines.delay
 
 /** Where the player's buttons lead. */
-class PlayerActions(val queue: () -> Unit, val lyrics: () -> Unit, val devices: () -> Unit, val more: () -> Unit, val up: () -> Unit, val library: () -> Unit)
+class PlayerActions(val queue: () -> Unit, val lyrics: () -> Unit, val devices: () -> Unit, val more: () -> Unit, val up: () -> Unit,
+    val down: () -> Unit, val library: () -> Unit)
 
 /**
  * What plays and its transport, in the three bands of the Wear media guidelines: what it is, the controls with the
@@ -93,6 +106,7 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
     // Where a finger on the ring is, while it seeks.
     var sought by remember { mutableStateOf<Float?>(null) }
     val up by rememberUpdatedState(actions.up)
+    val down by rememberUpdatedState(actions.down)
     var turned by remember { mutableFloatStateOf(0f) }
     var volumeShown by remember { mutableIntStateOf(0) }
     var volumeVisible by remember { mutableStateOf(false) }
@@ -117,6 +131,7 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
                 val before = moved
                 moved += by
                 if (before > -SWIPE.toPx() && moved <= -SWIPE.toPx()) up()
+                if (before < SWIPE.toPx() && moved >= SWIPE.toPx()) down()
             }
         })
     ) {
@@ -128,7 +143,7 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
             Nothing(peer?.name, actions)
         } else Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             // Under the time.
-            Spacer(Modifier.height(height * (if (large) 0.155f else 0.14f)))
+            Spacer(Modifier.height(height * (if (large) 0.165f else 0.155f)))
             Text(playback.title, Modifier.padding(horizontal = width * 0.165f).fillMaxWidth()
                 .then(if (ambient) Modifier else Modifier.basicMarquee(iterations = 3, spacing = MarqueeSpacing(28.dp))),
                 style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center, maxLines = 1,
@@ -148,16 +163,27 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
             if (where != null) Text("On $where", Modifier.padding(horizontal = 40.dp), style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             // Along the round edge, so four fit.
-            Row(Modifier.alpha(if (ambient) 0f else 1f).padding(bottom = height * 0.045f)) {
-                val way = if (large) 46.dp else 40.dp
-                val edge = Modifier.offset(y = if (large) (-16).dp else (-14).dp).size(way)
-                val middle = Modifier.size(way)
-                Way(Icons.Rounded.Devices, "Devices", edge, peer != null || playback.castingTo != null, actions.devices)
-                Way(Icons.Rounded.Lyrics, "Lyrics", middle, onClick = actions.lyrics)
-                if (peer != null) Way(Icons.Rounded.PhoneAndroid, "Continue on phone", middle) { model.continueHere(peer.id) }
-                else Way(Icons.AutoMirrored.Rounded.QueueMusic, "Queue", middle, onClick = actions.queue)
-                Way(Icons.Rounded.MoreHoriz, "More", edge, onClick = actions.more)
+            val settings = model.settings
+            val swiped = if (settings.hideIcons) setOf(settings.swipeUp, settings.swipeLeft, settings.swipeDown) else emptySet()
+            val ways = buildList<@Composable (Modifier) -> Unit> {
+                if (Swipe.Devices !in swiped) add { Way(Icons.Rounded.Devices, "Devices", it, peer != null || playback.castingTo != null, actions.devices) }
+                if (Swipe.Lyrics !in swiped) add { Way(Icons.Rounded.Lyrics, "Lyrics", it, onClick = actions.lyrics) }
+                if (peer != null) add { Way(Icons.Rounded.PhoneAndroid, "Continue on phone", it) { model.continueHere(peer.id) } }
+                else if (Swipe.Queue !in swiped) add { Way(Icons.AutoMirrored.Rounded.QueueMusic, "Queue", it, onClick = actions.queue) }
+                if (Swipe.Menu !in swiped) add { Way(Icons.Rounded.MoreHoriz, "More", it, onClick = actions.more) }
             }
+            val way = if (large) 46.dp else 40.dp
+            Row(Modifier.alpha(if (ambient) 0f else 1f).padding(bottom = height * 0.065f).height(way)) {
+                ways.forEachIndexed { index, button ->
+                    val edge = ways.size > 2 && (index == 0 || index == ways.lastIndex)
+                    button(if (edge) Modifier.offset(y = if (large) (-16).dp else (-14).dp).size(way) else Modifier.size(way))
+                }
+            }
+        }
+        // Which ways a swipe up or down leads; the dots below tell of those to the sides.
+        if (!ambient) {
+            Hint(Icons.Rounded.KeyboardArrowDown, Modifier.align(Alignment.TopCenter).padding(top = height * 0.105f))
+            Hint(Icons.Rounded.KeyboardArrowUp, Modifier.align(Alignment.BottomCenter).padding(bottom = height * 0.045f))
         }
         AnimatedVisibility(volumeVisible && !ambient, enter = fadeIn(), exit = fadeOut()) { VolumeArc(playback.volume) }
     }
@@ -185,10 +211,19 @@ private fun PlayButton(model: RemoteModel, remote: Remote, size: Dp, ambient: Bo
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
         model.seekTo((it * playback.durationMs).toLong())
     }, Alignment.Center) {
-        // Another device tells what it plays, not how far it is.
-        if (playback.durationMs > 0 && !ambient) CircularProgressIndicator(
-            progress = { sought ?: (position.toFloat() / playback.durationMs) }, Modifier.fillMaxSize(), strokeWidth = if (sought == null) 5.dp else 8.dp,
-            colors = ProgressIndicatorDefaults.colors(trackColor = Color.White.copy(alpha = 0.22f)))
+        // The indicator keeps the first function it is given, so that one has to read what changes.
+        val played = rememberUpdatedState(if (playback.durationMs > 0) position.toFloat() / playback.durationMs else 0f)
+        val track = Color.White.copy(alpha = 0.22f)
+        when {
+            ambient -> Unit
+            playback.loading -> CircularProgressIndicator(Modifier.fillMaxSize().semantics { contentDescription = "Loading" }, strokeWidth = 5.dp,
+                colors = ProgressIndicatorDefaults.colors(trackColor = track))
+            // Another device tells what it plays, not how far it is.
+            playback.durationMs <= 0 -> Unit
+            sought != null -> SeekPreview(played.value, sought, track)
+            else -> CircularProgressIndicator(progress = { played.value }, Modifier.fillMaxSize(), strokeWidth = 5.dp,
+                colors = ProgressIndicatorDefaults.colors(trackColor = track))
+        }
         val inner = Modifier.size(button)
         if (ambient) IconButton({ model.playPause() }, inner) { Icon(icon, if (playing) "Pause" else "Play", Modifier.size(32.dp)) }
         else FilledIconButton({ model.playPause() }, inner, shapes = IconButtonDefaults.animatedShapes(pressedShape = Pressed)) {
@@ -200,6 +235,10 @@ private fun PlayButton(model: RemoteModel, remote: Remote, size: Dp, ambient: Bo
 @Composable
 private fun Side(icon: ImageVector, label: String, size: Dp, ambient: Boolean, onClick: () -> Unit, longLabel: String, onLongClick: (() -> Unit)?) =
     IconButton(onClick, Modifier.size(size).alpha(if (ambient) 0f else 1f), onLongClick = onLongClick, onLongClickLabel = longLabel) { Icon(icon, label, Modifier.size(32.dp)) }
+
+@Composable
+private fun Hint(icon: ImageVector, modifier: Modifier) =
+    Icon(icon, null, modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
 private fun Way(icon: ImageVector, label: String, modifier: Modifier, active: Boolean = false, onClick: () -> Unit) =
@@ -215,10 +254,32 @@ private fun Nothing(device: String?, actions: PlayerActions) = Column(Modifier.f
     CompactButton(actions.devices) { Text("Devices") }
 }
 
+/**
+ * The ring while a finger seeks: what stays of the progress in full color, and in a paler one the stretch up to where
+ * the song is now, or on to where it would go, with a dot at that place.
+ */
+@Composable
+private fun SeekPreview(played: Float, sought: Float, track: Color) {
+    val full = MaterialTheme.colorScheme.primary
+    val pale = lerp(full, Color.White, 0.6f).copy(alpha = 0.6f)
+    Canvas(Modifier.fillMaxSize().semantics { contentDescription = "Seeking" }) {
+        val width = 8.dp.toPx()
+        val radius = (size.minDimension - width) / 2
+        fun arc(color: Color, from: Float, to: Float) = drawArc(color, -90f + 360f * from, 360f * (to - from), false,
+            Offset(center.x - radius, center.y - radius), Size(radius * 2, radius * 2), style = Stroke(width, cap = StrokeCap.Round))
+        arc(track, 0f, 1f)
+        arc(pale, minOf(played, sought), maxOf(played, sought))
+        if (minOf(played, sought) > 0f) arc(full, 0f, minOf(played, sought))
+        val angle = (sought * 2 * PI - PI / 2).toFloat()
+        drawCircle(Color.White, width * 0.75f, Offset(center.x + radius * cos(angle), center.y + radius * sin(angle)))
+    }
+}
+
 /** The volume along the left edge while the crown turns. */
 @Composable
 private fun VolumeArc(volume: Float?) = Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)), Alignment.Center) {
-    CircularProgressIndicator(progress = { volume ?: 0f }, Modifier.fillMaxSize().padding(5.dp), startAngle = 125f, endAngle = 235f, strokeWidth = 8.dp)
+    val level = rememberUpdatedState(volume ?: 0f)
+    CircularProgressIndicator(progress = { level.value }, Modifier.fillMaxSize().padding(5.dp), startAngle = 125f, endAngle = 235f, strokeWidth = 8.dp)
     Column(Modifier.semantics { contentDescription = "Volume" }, horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, Modifier.size(28.dp))
         Text(if (volume == null) "Fixed volume" else "${Math.round(volume * 100)}%", style = MaterialTheme.typography.numeralSmall)

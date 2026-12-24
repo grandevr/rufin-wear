@@ -16,17 +16,20 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.NavHostController
+import androidx.wear.compose.foundation.hierarchicalFocusGroup
 import androidx.wear.compose.foundation.pager.HorizontalPager
 import androidx.wear.compose.foundation.pager.PagerState
 import androidx.wear.compose.foundation.pager.rememberPagerState
@@ -44,11 +47,11 @@ import dev.rufinwear.protocol.Request
 import dev.rufinwear.protocol.Wire
 import dev.rufinwear.wear.Remote
 import dev.rufinwear.wear.RemoteModel
-import dev.rufinwear.wear.SwipeUp
+import dev.rufinwear.wear.Swipe
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** The player, the library a swipe to its left, and the screens that open over them. */
+/** The player, the library to its left, and the screens that its swipes and buttons open. */
 @Composable
 fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostController = rememberSwipeDismissableNavController()) {
     val remote by model.now.collectAsState()
@@ -58,12 +61,13 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
     val cover = rememberBackdrop(model, remote.playback.art, 120.dp, upcoming)
     val seed = remember { derivedStateOf { cover.value?.seed() } }
     val dimmed = rememberUpdatedState(ambient)
-    val pager = rememberPagerState { 2 }
+    // The library, the player, and what a swipe to the left opens.
+    val pager = rememberPagerState(PLAYER) { 3 }
     val scope = rememberCoroutineScope()
 
     fun toPlayer() {
         navigation.popBackStack(HOME, false)
-        scope.launch { pager.scrollToPage(0) }
+        scope.launch { pager.scrollToPage(PLAYER) }
     }
     /** A second tap while the screen is on its way must not open it twice. */
     fun go(route: String) {
@@ -78,19 +82,44 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
         AppScaffold {
             SwipeDismissableNavHost(navigation, HOME) {
                 composable(HOME) {
-                    Home(model, remote, cover.value, seed.value, dimmed.value, pager, PlayerActions(
-                        queue = { go(QUEUE) },
-                        lyrics = { go(LYRICS) },
-                        devices = { go(DEVICES) },
-                        more = { go(MORE) },
+                    // The screen pulled over the player, and the way it came.
+                    var sheet by rememberSaveable { mutableStateOf<Swipe?>(null) }
+                    var fromTop by rememberSaveable { mutableStateOf(false) }
+                    fun close() { sheet = null }
+                    fun open(swipe: Swipe, top: Boolean) { fromTop = top; sheet = swipe }
+                    /** What a swipe opens, as a screen of its own. */
+                    @Composable
+                    fun Target(swipe: Swipe, done: () -> Unit) = RemoteTheme(seed.value) {
+                        fun back() { done(); toPlayer() }
                         // Rufin Connect doesn't tell another device's queue.
-                        up = { go(when (model.settings.swipeUp) {
-                            SwipeUp.Lyrics -> LYRICS
-                            SwipeUp.Queue -> if (remote.peer == null) QUEUE else MORE
-                            SwipeUp.Menu -> MORE
-                        }) },
-                        library = { scope.launch { pager.animateScrollToPage(1) } },
-                    ), ::browse)
+                        when (if (swipe == Swipe.Queue && remote.peer != null) Swipe.Menu else swipe) {
+                            Swipe.Queue -> {
+                                val playing = remote.state?.playback
+                                QueueScreen(model, listOf(playing?.uri, playing?.queuePosition, playing?.queueTotal, playing?.queueRevision), ::back)
+                            }
+                            Swipe.Lyrics -> LyricsScreen(model, remote, cover.value, dimmed.value)
+                            Swipe.Menu -> MoreScreen(model, remote, { go(QUEUE) }, { go(LYRICS) }, { go(SETTINGS) }, ::back)
+                            Swipe.Devices -> DevicesScreen(model, remote, ::back)
+                        }
+                    }
+                    Box(Modifier.fillMaxSize()) {
+                        val covered = sheet != null
+                        Box(Modifier.fillMaxSize().hierarchicalFocusGroup(!covered).then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
+                            Home(model, remote, cover.value, seed.value, dimmed.value, pager, PlayerActions(
+                                queue = { go(QUEUE) },
+                                lyrics = { go(LYRICS) },
+                                devices = { go(DEVICES) },
+                                more = { go(MORE) },
+                                up = { open(model.settings.swipeUp, false) },
+                                down = { open(model.settings.swipeDown, true) },
+                                library = { scope.launch { pager.animateScrollToPage(LIBRARY) } },
+                            ), ::browse, { go(SETTINGS) }) { Target(model.settings.swipeLeft) {} }
+                        }
+                        // It stays what it was while it slides away.
+                        var last by remember { mutableStateOf(sheet ?: Swipe.Menu) }
+                        sheet?.let { last = it }
+                        Sheet(covered, fromTop, ::close) { Target(last, ::close) }
+                    }
                 }
                 composable(QUEUE) {
                     val playing = remote.state?.playback
@@ -117,7 +146,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
 
 @Composable
 private fun Home(model: RemoteModel, remote: Remote, cover: ImageBitmap?, seed: Color?, ambient: Boolean, pager: PagerState,
-    actions: PlayerActions, browse: (Node, String, String) -> Unit) {
+    actions: PlayerActions, browse: (Node, String, String) -> Unit, settings: () -> Unit, left: @Composable () -> Unit) {
     // A gap in the connection is common and short; what was known stays up for a moment.
     val lost by produceState(remote.state == null, remote.trouble == null, remote.state == null) {
         value = remote.state == null
@@ -130,8 +159,12 @@ private fun Home(model: RemoteModel, remote: Remote, cover: ImageBitmap?, seed: 
         HorizontalPager(pager, beyondViewportPageCount = 1) { page ->
             AnimatedPage(page, pager) {
                 RemoteTheme(seed) {
-                    if (page == 0) ScreenScaffold { PlayerPage(model, remote, cover, ambient, actions) }
-                    else LibraryPage({ node, title -> browse(node, title, "") }, { browse(Node.Search, "Search", it) })
+                    when (page) {
+                        LIBRARY -> LibraryPage({ node, title -> browse(node, title, "") }, { browse(Node.Search, "Search", it) }, settings)
+                        PLAYER -> ScreenScaffold { PlayerPage(model, remote, cover, ambient, actions) }
+                        // Only once it comes into view: lyrics keep the screen on and a queue reads from the phone.
+                        else -> if (pager.currentPage == page || pager.targetPage == page || pager.isScrollInProgress) left()
+                    }
                 }
             }
         }
@@ -151,6 +184,8 @@ private fun Notice(model: RemoteModel) {
     }
 }
 
+private const val LIBRARY = 0
+private const val PLAYER = 1
 private const val HOME = "home"
 private const val QUEUE = "queue"
 private const val LYRICS = "lyrics"

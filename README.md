@@ -30,12 +30,23 @@ You can also install the watch app with [Wear Installer 2](https://freepoc.org/w
 
 ## Tips
 
-- Swipe left from the player to reach your library.
-- Drag along the ring around the play button to move through the song.
-- Tap the lyrics button on the player to sing along. Tap a line to jump to it.
-- Swipe up from the player for volume, shuffle and more.
-- Hold the next or previous button to skip 20 seconds.
-- Open **More**, then **Settings**, to make the swipe up open the queue or the lyrics instead, to let the screen turn off during lyrics, or to change how far holding a button skips.
+On the player, swipe to get around:
+
+| Swipe | Opens |
+| --- | --- |
+| Up | The queue |
+| Left | Lyrics |
+| Right | Your library, with Settings at the bottom |
+| Down | The playback menu: volume, shuffle and more |
+
+- Swipe up, left and down can be changed in **Settings**. Swiping right always opens the library.
+- Swipe down to leave the queue, or up to leave the playback menu, once you reach the end of the list.
+- To close the app, press your watch's back button, or swipe right again from the library.
+- Drag along the ring around the play button to move through the song. A lighter arc shows where you'll land.
+- The ring spins while a song is loading.
+- Tap a line of the lyrics to jump to it.
+- Hold the next or previous button to skip 20 seconds. You can change the length in **Settings**, and the playback menu uses the same one.
+- **Hide swipe icons** in **Settings** removes the buttons you can already reach with a swipe.
 - Hold a song, album or playlist to play it next, add it to the queue, or play it on another device.
 - Hold an album or playlist and choose **Pin to tile** to put it on the **Rufin favorites** tile. It holds four.
 - Tap the devices button to choose what you control.
