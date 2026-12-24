@@ -157,7 +157,8 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
                 overflow = if (ambient) TextOverflow.Ellipsis else TextOverflow.Clip)
             Text(playback.artist, Modifier.padding(horizontal = width * 0.13f), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
+            // Clear of the artist above and the time below, however little room is left.
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = if (large) 6.dp else 4.dp, bottom = if (large) 3.dp else 2.dp), Alignment.Center) {
                 // The ring stays round when the lines around it leave it less than it would take.
                 val ring = minOf(if (large) 88.dp else 76.dp, maxHeight)
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(if (large) 8.dp else 4.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
@@ -184,8 +185,8 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
             // Along the round edge, so four fit.
             val settings = model.settings
             val ways = buildList<@Composable (Modifier) -> Unit> {
-                if (settings.shows(Button.Devices)) add { Way(Icons.Rounded.Devices, "Devices", it, peer != null || playback.castingTo != null, actions.devices) }
-                if (settings.shows(Button.Lyrics)) add { Way(Icons.Rounded.Lyrics, "Lyrics", it, onClick = actions.lyrics) }
+                if (settings.shows(Button.Devices)) add { Way(Icons.Rounded.Devices, "Devices", it, peer != null || playback.castingTo != null, onClick = actions.devices) }
+                if (settings.shows(Button.Lyrics)) add { Way(Icons.Rounded.Lyrics, "Lyrics", it, glyph = 21.dp, onClick = actions.lyrics) }
                 if (settings.shows(Button.Volume)) add { Way(Icons.AutoMirrored.Rounded.VolumeUp, "Set volume", it, onClick = actions.volume) }
                 if (peer != null) { if (settings.shows(Button.Continue)) add { Way(Icons.Rounded.PhoneAndroid, "Continue on phone", it) { model.continueHere(peer.id) } } }
                 else if (settings.shows(Button.Queue)) add { Way(Icons.AutoMirrored.Rounded.QueueMusic, "Queue", it, onClick = actions.queue) }
@@ -194,13 +195,13 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
             // Five only fit a little smaller, and further up the sides.
             val many = ways.size > 4
             val way = if (large) { if (many) 40.dp else 46.dp } else { if (many) 34.dp else 40.dp }
-            Row(Modifier.alpha(if (ambient) 0f else 1f).padding(bottom = height * 0.065f).height(way)) {
+            Row(Modifier.alpha(if (ambient) 0f else 1f).padding(bottom = height * 0.058f).height(way)) {
                 ways.forEachIndexed { index, button ->
                     val fromEnd = minOf(index, ways.lastIndex - index)
                     val rise = when {
                         ways.size <= 2 -> 0.dp
                         fromEnd == 0 -> if (many) { if (large) 30.dp else 26.dp } else { if (large) 16.dp else 14.dp }
-                        fromEnd == 1 && many -> 8.dp
+                        fromEnd == 1 && many -> 4.dp
                         else -> 0.dp
                     }
                     button(Modifier.offset(y = -rise).size(way))
@@ -229,7 +230,7 @@ private fun PlayButton(model: RemoteModel, remote: Remote, position: Long, size:
     val playback = remote.playback
     val playing = playback.status == Status.Playing
     val icon = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow
-    val button = size - 22.dp
+    val button = size - 18.dp
     val haptics = LocalHapticFeedback.current
     Box(Modifier.size(size).ringSeek((playback.uri ?: playback.title).takeIf { playback.canSeek && playback.durationMs > 0 && !ambient }, button / size, seeking) {
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -266,9 +267,9 @@ private fun Hint(icon: ImageVector, modifier: Modifier) =
     Icon(icon, null, modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
-private fun Way(icon: ImageVector, label: String, modifier: Modifier, active: Boolean = false, onClick: () -> Unit) =
+private fun Way(icon: ImageVector, label: String, modifier: Modifier, active: Boolean = false, glyph: Dp = 24.dp, onClick: () -> Unit) =
     IconButton(onClick, modifier) {
-        Icon(icon, label, Modifier.size(24.dp), tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+        Icon(icon, label, Modifier.size(glyph), tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
     }
 
 @Composable
