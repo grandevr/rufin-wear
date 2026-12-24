@@ -435,13 +435,14 @@ private fun InstallStep(watch: Watch, waiting: Boolean, install: Install, start:
     Step("$action the watch app", when {
         done -> "Done. Open Rufin Wear on your watch. You can turn Wireless debugging off again."
         need == null -> "1. On the watch, open Settings, Developer options, and turn on Wireless debugging. If there are no Developer options, open Settings, About watch, Versions, and tap Build number seven times.\n\n" +
-            "2. Put your phone and watch on the same Wi-Fi and tap $action. If a pairing code is needed, you're asked for it then."
-        need == Need.Address -> "If trying again doesn't help, type the IP address and port that the watch shows under Wireless debugging."
+            "2. Put your phone and watch on the same Wi-Fi, keep the watch unlocked and tap $action. If a pairing code is needed, you're asked for it then."
+        need == Need.Watch -> "Your watch didn't answer. Unlock it and open Wireless debugging there. Check that it's still on, as it turns off when the watch leaves the Wi-Fi, and that your phone is on the same Wi-Fi. Then try again."
+        need == Need.Address -> "Type the IP address and port that the watch shows under Wireless debugging."
         need == Need.AddressOncePaired -> "Your watch is paired. Now go back one screen on the watch and type the IP address and port you see there."
         else -> "Your watch needs to be paired with this phone once. On the watch, under Wireless debugging, tap Pair new device and type the code it shows."
     }) {
         val asksCode = need == Need.Code || need == Need.CodeAndAddress
-        val asksAddress = need != null && need != Need.Code
+        val asksAddress = need != null && need != Need.Code && need != Need.Watch
         if (install is Install.Asks) install.problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         if (asksCode) OutlinedTextField(code, { typed -> code = typed.filter(Char::isDigit).take(6) }, Modifier.fillMaxWidth(), enabled = !working, label = { Text("Pairing code") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
@@ -450,10 +451,14 @@ private fun InstallStep(watch: Watch, waiting: Boolean, install: Install, start:
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
         if (done) TextButton({ start("", "") }) { Text("$action again") }
         else Button({ start(code, address) }, enabled = !working && (!asksCode || code.length == 6)) {
-            Text(when { asksCode -> "Pair and ${action.lowercase()}"; need == Need.Address && address.isBlank() -> "Try again"; else -> action })
+            Text(when { asksCode -> "Pair and ${action.lowercase()}"; need == Need.Watch || need == Need.Address && address.isBlank() -> "Try again"; else -> action })
         }
-        // Should the watch's refusal get lost on the way.
-        if (need == Need.Address && !working) TextButton({ need = Need.Code; address = "" }) { Text("Enter a pairing code") }
+        if (!working) when {
+            need == Need.Watch -> TextButton({ need = Need.Address }) { Text("Connect another way") }
+            // Should the watch's refusal get lost on the way.
+            need == Need.Address -> TextButton({ need = Need.Code; address = "" }) { Text("Enter a pairing code") }
+            asksCode -> TextButton({ start("", "") }) { Text("Already paired? Try without a code") }
+        }
         if (install is Install.Working) Text(install.step, style = MaterialTheme.typography.bodyMedium)
         if (install is Install.Failed) Text(install.reason, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }

@@ -44,8 +44,8 @@ class WatchInstallerTest {
         override suspend fun kind(at: Address): String = if (paired) super.kind(at) else throw NotPaired(IOException("closed"))
     }
 
-    private fun installer(device: Adb, network: Nearby = Network()) =
-        WatchInstaller(RuntimeEnvironment.getApplication(), CoroutineScope(Dispatchers.Default), device, { network }) { ByteArray(3) }
+    private fun installer(device: Adb, network: Nearby = Network(), patience: Long = if (device is Stranger) 20_000 else 0) =
+        WatchInstaller(RuntimeEnvironment.getApplication(), CoroutineScope(Dispatchers.Default), device, { network }, patience = patience) { ByteArray(3) }
 
     private fun WatchInstaller.run(code: String = "", address: String = ""): Install = runBlocking {
         start(code, address)
@@ -69,8 +69,8 @@ class WatchInstallerTest {
     }
 
     @Test fun `on a network that finds nothing, each address is asked for once`() {
-        val installer = installer(Stranger())
-        assertEquals(Need.Address, (installer.run() as Install.Asks).need)
+        val installer = installer(Stranger(), patience = 3_000)
+        assertEquals(Install.Asks(Need.Watch), installer.run())
         assertEquals(Install.Asks(Need.Code), installer.run(address = "192.168.1.20:37123"))
         // The code may still be good, so what was typed stays.
         assertEquals(Need.CodeAndAddress to false, (installer.run("123456") as Install.Asks).let { it.need to it.fresh })
@@ -88,10 +88,39 @@ class WatchInstallerTest {
         assertEquals(Install.Asks(Need.Address, "192.168.1.9 isn't a watch. Type the address your watch shows."), installer(Device("nosdcard")).run(address = "192.168.1.9:5555"))
         assertTrue((installer(Device()).run(address = "192.168.1.9") as Install.Asks).problem!!.startsWith("Type the address"))
         val away = object : Device() { override suspend fun kind(at: Address): String = throw IOException("refused") }
-        assertTrue((installer(away).run(address = "192.168.1.9:5555") as Install.Asks).problem!!.startsWith("Couldn't reach your watch"))
+        assertTrue((installer(away).run(address = "192.168.1.9:5555") as Install.Asks).problem!!.startsWith("Your watch doesn't answer there"))
+        assertEquals(Install.Asks(Need.Watch), installer(away, Network(Address("192.168.1.9", 5555))).run())
         assertTrue(done.isEmpty())
         val full = object : Device() { override suspend fun install(at: Address, app: ByteArray) = throw IOException("Install failed: INSUFFICIENT_STORAGE") }
         assertEquals(Install.Failed("Your watch is out of storage."), installer(full).run(address = "192.168.1.9:5555"))
+    }
+
+    @Test fun `a watch that wakes up late is waited for`() {
+        val network = Network()
+        var asked = 0
+        val sleepy = object : Device() {
+            override suspend fun kind(at: Address): String = if (++asked == 1) throw IOException("asleep") else super.kind(at)
+        }
+        val installer = installer(sleepy, network, patience = 20_000)
+        installer.start("", "")
+        runBlocking {
+            withTimeout(10_000) { installer.progress.first { it is Install.Working && "Unlock" in it.step } }
+            network.watch = Address("192.168.1.20", 37123)
+            assertEquals(Install.Done, withTimeout(20_000) { installer.progress.first { it !is Install.Working } })
+        }
+        assertEquals(2, asked)
+    }
+
+    @Test fun `a watch has to turn this phone down twice before a code is asked for`() {
+        val network = Network(Address("192.168.1.20", 37123))
+        var refusals = 1
+        val locked = object : Device() {
+            override suspend fun kind(at: Address): String = if (refusals-- > 0) throw NotPaired(IOException("locked")) else super.kind(at)
+        }
+        val installer = installer(locked, network, patience = 20_000)
+        assertEquals(Install.Done, installer.run())
+        refusals = 2
+        assertEquals(Install.Asks(Need.Code), installer.run())
     }
 
     @Test fun `a refused key is told from a broken connection`() {
