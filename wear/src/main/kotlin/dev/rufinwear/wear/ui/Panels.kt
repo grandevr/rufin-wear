@@ -172,9 +172,7 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: ()
             }
         }
         if (playback.canSeek) item {
-            val position by produceState(remote.position(model.clock()), remote) {
-                while (true) { value = remote.position(model.clock()); kotlinx.coroutines.delay(500) }
-            }
+            val position by rememberPosition(model, remote)
             val seconds = model.settings.skipSeconds
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
                 FilledTonalIconButton({ model.seekBy(-seconds * 1_000L) }) { Icon(Icons.Rounded.FastRewind, "Back $seconds seconds") }

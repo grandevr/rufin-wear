@@ -12,6 +12,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.wear.ambient.AmbientLifecycleObserver
 import dev.rufinwear.wear.ui.RemoteApp
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -19,8 +21,8 @@ class MainActivity : ComponentActivity() {
     private val model by viewModels<RemoteModel> {
         viewModelFactory { initializer { (application as App).run {
             // What was left to do when the watch was turned off or the app was updated.
-            if (saved.contents.value.busy && !saver.running) SaveWork.start(this)
-            RemoteModel(WearLink(this), settings, Pins(this), OnWatch(saved, player, saver.progress, { if (!saver.running) SaveWork.start(this) }))
+            lifecycleScope.launch(Dispatchers.Default) { saved.ready(); if (saved.contents.value.busy && !saver.running) SaveWork.start(this@run) }
+            RemoteModel(WearLink(this), settings, Pins(this), OnWatch(saved, player, saver.progress, File(cacheDir, "covers"), { if (!saver.running) SaveWork.start(this) }))
         } } }
     }
     private val ambient = MutableStateFlow(false)

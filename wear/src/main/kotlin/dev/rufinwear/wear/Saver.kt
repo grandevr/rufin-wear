@@ -39,6 +39,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** What saving is up to, for the screen. */
 data class Saving(val title: String = "", val share: Float? = null, val trouble: Trouble? = null, val full: Boolean = false)
@@ -93,19 +95,37 @@ class Saver(private val link: PhoneLink, private val saved: Saved, private val q
     /** Whether the shortcut is worth a try, in this run. */
     private var direct: Boolean? = null
 
-    suspend fun run(): Outcome {
+    private val one = Mutex()
+
+    /** One run at a time: a run that was stopped may still be on its way out when the next one starts. */
+    suspend fun run(): Outcome = one.withLock { bring() }
+
+    private suspend fun bring(): Outcome {
         direct = null
         running = true
+        // What Rufin had a problem with, such as a playlist that is gone by now. The rest doesn't wait for it.
+        val passed = HashSet<String>()
+        var problem: Trouble? = null
+        suspend fun pass(key: String, work: suspend () -> Unit) = try { work() } catch (failure: TroubleException) {
+            if ((failure.trouble as? Trouble.Rufin)?.problem != Problem.Failed) throw failure
+            passed += key
+            problem = failure.trouble
+        }
         try {
+            saved.ready()
             while (true) {
                 val contents = saved.contents.value
-                val list = contents.unread
-                val song = contents.missing.firstOrNull()
+                val list = contents.lists.firstOrNull { it.unread && it.key !in passed }
+                val song = contents.missing.firstOrNull { it.uri !in passed }
                 when {
-                    list != null -> read(list)
-                    song == null -> { saved.clearDrafts(); progress.value = null; return Outcome.Done }
+                    list != null -> pass(list.key) { read(list) }
+                    song == null -> {
+                        saved.clearDrafts()
+                        progress.value = problem?.let { Saving(trouble = it) }
+                        return if (problem == null) Outcome.Done else Outcome.Later
+                    }
                     saved.room == 0L -> { progress.value = Saving(full = true); return Outcome.Stopped }
-                    else -> get(song)
+                    else -> pass(song.uri) { get(song) }
                 }
             }
         } catch (failure: Exception) {
@@ -203,7 +223,7 @@ class Saver(private val link: PhoneLink, private val saved: Saved, private val q
                     if (read < 0) break
                     to.write(buffer, 0, read)
                     size += read
-                    if (total > 0) progress.value = Saving(song.title, size.toFloat() / total)
+                    if (total > 0) progress.value = Saving(song.title, (size * 100 / total) / 100f)
                 }
                 return size > 0
             } }

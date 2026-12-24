@@ -1,6 +1,7 @@
 package dev.rufinwear.wear.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -38,17 +39,21 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -63,6 +68,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -79,6 +85,7 @@ import androidx.wear.compose.material3.IconButtonDefaults
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ProgressIndicatorDefaults
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.drawCircularProgressIndicator
 import dev.rufinwear.protocol.Status
 import dev.rufinwear.wear.Button
 import dev.rufinwear.wear.Remote
@@ -89,6 +96,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 /** Where the player's buttons lead. */
 class PlayerActions(val queue: () -> Unit, val lyrics: () -> Unit, val volume: () -> Unit, val devices: () -> Unit, val more: () -> Unit, val up: () -> Unit,
@@ -105,15 +113,13 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
     val haptics = LocalHapticFeedback.current
     val seconds = model.settings.skipSeconds
     // Where a finger on the ring is, while it seeks.
-    var sought by remember { mutableStateOf<Float?>(null) }
+    val sought = remember { mutableStateOf<Float?>(null) }
     val up by rememberUpdatedState(actions.up)
     val down by rememberUpdatedState(actions.down)
     var turned by remember { mutableFloatStateOf(0f) }
     var volumeShown by remember { mutableIntStateOf(0) }
     var volumeVisible by remember { mutableStateOf(false) }
-    val position by produceState(remote.position(model.clock()), remote, ambient) {
-        while (true) { value = remote.position(model.clock()); delay(if (ambient) 60_000L else 500L) }
-    }
+    val position = rememberPosition(model, remote, ambient)
     LaunchedEffect(volumeShown) { if (volumeShown > 0) { volumeVisible = true; delay(1_400); volumeVisible = false } }
 
     BoxWithConstraints(Modifier.fillMaxSize()
@@ -165,7 +171,7 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
                 val seekable = !ambient && (peer != null || playback.canSeek)
                 val side = if (large) 54.dp else 48.dp
                 Side(Icons.Rounded.SkipPrevious, "Previous", side, ambient, model::previous, "Back $seconds seconds", { model.skip(false) }.takeIf { seekable })
-                PlayButton(model, remote, position, ring, ambient, sought) { sought = it }
+                PlayButton(model, remote, position, ring, ambient, sought)
                 Side(Icons.Rounded.SkipNext, "Next", side, ambient, model::next, "Forward $seconds seconds", { model.skip(true) }.takeIf { seekable })
                 }
             }
@@ -173,15 +179,7 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
             val where = peer?.name ?: if (remote.onWatch) "Watch" else playback.castingTo
             // An always-on screen is drawn once a minute, too seldom for a time.
             val timed = !ambient && playback.durationMs > 0 && !playback.live
-            val at = sought?.let { (it * playback.durationMs).toLong() } ?: position
-            // The raised buttons at the two ends leave room for one short line, so a device's name takes the length's place.
-            val line = when {
-                !timed -> where?.let { "On $it" }
-                where == null || sought != null -> "${time(at)} / ${time(playback.durationMs)}"
-                else -> "${time(at)} · $where"
-            }
-            if (line != null) Text(line, Modifier.padding(horizontal = if (large) 52.dp else 46.dp), style = MaterialTheme.typography.labelSmall,
-                color = if (where != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Where(position, sought, playback.durationMs.takeIf { timed }, where, Modifier.padding(horizontal = if (large) 52.dp else 46.dp))
             // Along the round edge, so four fit.
             val settings = model.settings
             val ways = buildList<@Composable (Modifier) -> Unit> {
@@ -219,14 +217,47 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
 
 @Composable
 internal fun Backdrop(cover: ImageBitmap, shade: Float = 0f) {
-    Image(cover, null, Modifier.fillMaxSize().alpha(0.62f * (1 - shade)), contentScale = ContentScale.Crop)
+    Image(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = 0.62f * (1 - shade))
     // Dark at the top and the bottom, where the words are, whatever the cover looks like.
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
         0f to Color.Black.copy(alpha = 0.78f), 0.38f to Color.Black.copy(alpha = 0.60f), 0.62f to Color.Black.copy(alpha = 0.50f), 1f to Color.Black.copy(alpha = 0.85f))))
 }
 
+/** The line under the controls. It reads the position by itself, so that a second that passes draws no more than this and the ring. */
 @Composable
-private fun PlayButton(model: RemoteModel, remote: Remote, position: Long, size: Dp, ambient: Boolean, sought: Float?, seeking: (Float?) -> Unit) {
+private fun Where(position: State<Long>, sought: State<Float?>, duration: Long?, where: String?, modifier: Modifier) {
+    val line by remember(position, sought, duration, where) { derivedStateOf {
+        val to = sought.value
+        // The raised buttons at the two ends leave room for one short line, so a device's name takes the length's place.
+        when {
+            duration == null -> where?.let { "On $it" }
+            where == null || to != null -> "${time(to?.let { (it * duration).toLong() } ?: position.value)} / ${time(duration)}"
+            else -> "${time(position.value)} · $where"
+        }
+    } }
+    line?.let { Text(it, modifier, style = MaterialTheme.typography.labelSmall,
+        color = if (where != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+}
+
+/**
+ * How much of the song was heard. Wear's own ring runs an animation for each step it takes, which for a song never
+ * ends; this one looks the same, and does so only where it jumps.
+ */
+@Composable
+private fun Played(progress: State<Float>, track: Color) {
+    val shown = remember { Animatable(progress.value.coerceIn(0f, 1f)) }
+    val spec by rememberUpdatedState(MaterialTheme.motionScheme.slowEffectsSpec<Float>())
+    LaunchedEffect(progress) {
+        snapshotFlow { progress.value.coerceIn(0f, 1f) }.collectLatest { to -> if (abs(to - shown.value) > JUMP) shown.animateTo(to, spec) else shown.snapTo(to) }
+    }
+    val colors = ProgressIndicatorDefaults.colors(trackColor = track)
+    Spacer(Modifier.fillMaxSize().clearAndSetSemantics {}.drawBehind { drawCircularProgressIndicator(shown.value, colors, 5.dp) })
+}
+
+@Composable
+private fun PlayButton(model: RemoteModel, remote: Remote, position: State<Long>, size: Dp, ambient: Boolean, seek: MutableState<Float?>) {
+    val seeking = remember(seek) { { to: Float? -> seek.value = to } }
+    val sought = seek.value
     val playback = remote.playback
     val playing = playback.status == Status.Playing
     val icon = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow
@@ -236,9 +267,8 @@ private fun PlayButton(model: RemoteModel, remote: Remote, position: Long, size:
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
         model.seekTo((it * playback.durationMs).toLong())
     }, Alignment.Center) {
-        // The indicator keeps the first function it is given, so that one has to read what changes.
-        val now by rememberUpdatedState(position)
-        val played = rememberUpdatedState(if (playback.durationMs > 0) now.toFloat() / playback.durationMs else 0f)
+        val duration = playback.durationMs
+        val played = remember(position, duration) { derivedStateOf { if (duration > 0) position.value.toFloat() / duration else 0f } }
         val track = Color.White.copy(alpha = 0.22f)
         when {
             ambient -> Unit
@@ -247,8 +277,7 @@ private fun PlayButton(model: RemoteModel, remote: Remote, position: Long, size:
             // Another device tells what it plays, not how far it is.
             playback.durationMs <= 0 -> Unit
             sought != null -> SeekPreview(played.value, sought, track)
-            else -> CircularProgressIndicator(progress = { played.value }, Modifier.fillMaxSize(), strokeWidth = 5.dp,
-                colors = ProgressIndicatorDefaults.colors(trackColor = track))
+            else -> Played(played, track)
         }
         val inner = Modifier.size(button)
         if (ambient) IconButton({ model.playPause() }, inner) { Icon(icon, if (playing) "Pause" else "Play", Modifier.size(32.dp)) }
@@ -314,6 +343,9 @@ private fun VolumeArc(volume: Float?) = Box(Modifier.fillMaxSize().background(Co
 
 /** Square enough to be felt, and round enough to stay inside the ring. */
 private val Pressed = RoundedCornerShape(34)
+
+/** A step of the ring that is animated: more than a second of any song but the shortest. */
+private const val JUMP = 0.02f
 
 private val SWIPE = 32.dp
 internal const val CROWN_STEP = 40f

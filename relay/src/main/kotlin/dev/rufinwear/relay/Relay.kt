@@ -11,9 +11,16 @@ import dev.rufinwear.protocol.Reply
 import dev.rufinwear.protocol.Request
 import dev.rufinwear.protocol.Row
 import dev.rufinwear.protocol.Wire
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -47,7 +54,7 @@ interface Host {
 }
 
 /** Answers the watch's requests from Rufin's API. */
-class Relay(private val client: RufinClient, private val host: Host, scope: CoroutineScope, private val music: MusicServer? = null) {
+class Relay(private val client: RufinClient, private val host: Host, private val scope: CoroutineScope, private val music: MusicServer? = null) {
     private val lyrics = Lyrics(client)
     private val tracker = StateTracker(client, host, scope)
     private val peers = Mutex()
@@ -59,7 +66,7 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
 
     suspend fun handle(request: Request): Reply = try {
         // A song for the watch comes from the music server, so Rufin can sleep.
-        if (request !is Request.SongLink && request !is Request.SongPart) tracker.keep()
+        if (request !is Request.SongLink && request !is Request.SongPart) tracker.keep(open = request is Request.Watch && request.waitMs >= LONG_WAIT)
         when (request) {
             is Request.Watch -> tracker.next(request.since, request.waitMs)
             // One after another there: two quick taps on play would otherwise both see it paused.
@@ -67,7 +74,8 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
             is Request.Browse -> browse(request)
             is Request.Play -> done { play(request) }
             is Request.Queue -> queue(request.limit)
-            is Request.Art -> art(request)
+            is Request.Art -> Reply.Image(cover(request.key, request.size).await().getOrThrow())
+            is Request.Arts -> arts(request)
             is Request.AddToPlaylist -> Reply.Added(client.post("/api/playlists/entries", buildJsonObject {
                 put("id", request.playlist); putJsonArray("uris") { add(request.uri) }; put("skip_duplicates", true)
             }).long("added")?.toInt() ?: 0)
@@ -344,13 +352,57 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
         return Reply.QueueRows(rows, first, queue.long("current_index")?.toInt(), queue.long("total")?.toInt() ?: rows.size)
     }
 
-    private suspend fun art(request: Request.Art): Reply {
-        val size = request.size.coerceIn(24, 480)
-        val value = request.key.drop(2)
-        val name = when (request.key.take(2)) { "p:" -> "picture"; "l:" -> "playlist"; "m:" -> "smart_playlist"; "g:" -> "genre"; else -> "uri" }
+    private class Cover(val image: Deferred<Result<ByteArray>>, val at: Long)
+
+    /** Covers on their way, and those of the last moments, which the watch may still ask for. */
+    private val covers = object : LinkedHashMap<String, Cover>() {
+        override fun removeEldestEntry(eldest: Map.Entry<String, Cover>) = size > COVERS
+    }
+
+    /** The cover [key], empty when there is none. It goes on coming when the one who asked no longer waits. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun cover(key: String, size: Int): Deferred<Result<ByteArray>> = synchronized(covers) {
+        val now = System.nanoTime() / 1_000_000
+        // One that failed or is missing may be there the next time.
+        covers["$size $key"]?.takeIf { now - it.at < COVER_AGE && !(it.image.isCompleted && (it.image.isCancelled || it.image.getCompleted().getOrNull()?.isNotEmpty() != true)) }?.let { return it.image }
+        scope.async { runCatching { art(key, size.coerceIn(24, 480)) }.onFailure { it.rethrowCancellation() } }.also {
+            covers.remove("$size $key")
+            covers["$size $key"] = Cover(it, now)
+        }
+    }
+
+    /** What is there of several covers. A slow one doesn't hold the others up: the watch asks for it again. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun arts(request: Request.Arts): Reply {
+        val asked = request.keys.map { cover(it, request.size) }
+        if (asked.isEmpty()) return Reply.Images(ByteArray(0), emptyList(), emptyList())
+        withTimeoutOrNull(COVER_PATIENCE) {
+            select { asked.forEach { it.onJoin {} } }
+            withTimeoutOrNull(TOGETHER) { asked.joinAll() }
+        }
+        val here = asked.map { if (it.isCompleted && !it.isCancelled) it.getCompleted() else null }
+        if (here.all { it != null && it.isFailure }) throw here.first()!!.exceptionOrNull()!!
+        val images = LinkedHashMap<ByteBuffer, Int>()
+        var room = COVERS_ROOM
+        val of = here.map { result ->
+            val image = result?.getOrNull()
+            when {
+                image == null -> Reply.Images.LATER
+                image.isEmpty() -> Reply.Images.NONE
+                else -> images[ByteBuffer.wrap(image)] ?: if (images.isNotEmpty() && image.size > room) Reply.Images.LATER
+                    else { room -= image.size; images.size.also { images[ByteBuffer.wrap(image)] = it } }
+            }
+        }
+        val bytes = ByteArrayOutputStream().apply { images.keys.forEach { write(it.array()) } }.toByteArray()
+        return Reply.Images(bytes, images.keys.map { it.array().size }, of)
+    }
+
+    private suspend fun art(key: String, size: Int): ByteArray {
+        val value = key.drop(2)
+        val name = when (key.take(2)) { "p:" -> "picture"; "l:" -> "playlist"; "m:" -> "smart_playlist"; "g:" -> "genre"; else -> "uri" }
         val image = client.bytes("/api/artwork", name to value, "size" to size)
-            ?.let { if (it.size <= Wire.MAX_REPLY / 3) it else host.shrink(it, size) }
-        return if (image == null || image.size > Wire.MAX_REPLY) Reply.Image(ByteArray(0)) else Reply.Image(image)
+            ?.let { if (it.size <= SMALL) it else host.shrink(it, size)?.takeIf { small -> small.size < it.size } ?: it }
+        return if (image == null || image.size > Wire.MAX_REPLY) ByteArray(0) else image
     }
 
     private fun choice(output: Output): JsonObject = buildJsonObject {
@@ -360,6 +412,18 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
     }
 
     private companion object {
+        /** A watch that waits this long for news is one whose app is open. */
+        const val LONG_WAIT = 4_000L
+
+        /** A cover up to this size is sent as Rufin gave it. */
+        const val SMALL = 8_000
+        const val COVERS = 60
+        const val COVER_AGE = 60_000L
+        const val COVER_PATIENCE = 10_000L
+        /** How long the first covers wait for the others, so that they come together. */
+        const val TOGETHER = 200L
+        /** Bluetooth takes a moment for more, and the first ones should show soon. */
+        const val COVERS_ROOM = 45_000
         const val HOME_ROWS = 6
         const val SEARCH_ROWS = 8
 

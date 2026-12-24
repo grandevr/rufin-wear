@@ -127,7 +127,7 @@ private fun Lines(model: RemoteModel, remote: Remote, lyrics: Reply.Lyrics, ambi
             val at = (remote.lyricsPosition(model.clock()) ?: break) + AHEAD
             value = lines.sung(at)
             if (ambient || !remote.sings) break
-            delay((lines.untilNext(at) ?: break).coerceIn(16, 1_000))
+            delay((lines.untilNext(at) ?: break).coerceAtLeast(16))
         }
     }
     val list = rememberLazyListState()
@@ -157,7 +157,9 @@ private fun Lines(model: RemoteModel, remote: Remote, lyrics: Reply.Lyrics, ambi
                 verticalArrangement = Arrangement.spacedBy(2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (header == 1) item { Small("Tap the line you hear to follow along") }
                 itemsIndexed(lines) { index, line ->
-                    Line(line, index == sung.line, sung.words, follows, ambient, line.startMs?.takeIf { remote.peer != null || remote.playback.canSeek }?.let { { held = false; model.sing(it) } })
+                    val active = index == sung.line
+                    // Only the line that is sung is drawn again as its words come.
+                    Line(line, active, if (active) sung.words else 0, follows, ambient, line.startMs?.takeIf { remote.peer != null || remote.playback.canSeek }?.let { { held = false; model.sing(it) } })
                 }
                 if (lyrics.credit.isNotEmpty()) item { Small(lyrics.credit) }
             }

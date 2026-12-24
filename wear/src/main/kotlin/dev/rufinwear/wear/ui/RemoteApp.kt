@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -61,7 +62,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
     // These are read inside the screens: the navigation keeps a screen as it was made, with the values of that moment.
     val upcoming = if (ambient || remote.peer != null || remote.onWatch) null else remote.playback.run { Triple(queuePosition, queueRevision, shuffle) }
     val cover = rememberBackdrop(model, remote.playback.art, 120.dp, upcoming)
-    val seed = remember { derivedStateOf { cover.value?.seed() } }
+    val seed = remember { derivedStateOf { cover.value?.seed } }
     val dimmed = rememberUpdatedState(ambient)
     // What a swipe to the right opens, the player, and the library.
     val pager = rememberPagerState(PLAYER) { 3 }
@@ -101,7 +102,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
                         // Rufin Connect doesn't tell another device's queue.
                         when (if (swipe == Swipe.Queue && remote.peer != null) Swipe.Menu else swipe) {
                             Swipe.Queue -> QueueScreen(model, remote.playing, over, ::back)
-                            Swipe.Lyrics -> LyricsScreen(model, remote, cover.value, dimmed.value)
+                            Swipe.Lyrics -> LyricsScreen(model, remote, cover.value?.image, dimmed.value)
                             Swipe.Menu -> MoreScreen(model, remote, { go(QUEUE) }, { go(LYRICS) }, { go(DEVICES) }, { go(SETTINGS) }, ::addTo, ::back)
                             Swipe.Devices -> DevicesScreen(model, remote, { go(SAVED) }, ::back)
                         }
@@ -109,7 +110,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
                     Box(Modifier.fillMaxSize()) {
                         val covered = sheet != null
                         Box(Modifier.fillMaxSize().hierarchicalFocusGroup(!covered).then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
-                            Home(model, remote, cover.value, seed.value, dimmed.value, pager, PlayerActions(
+                            Home(model, remote, cover.value?.image, seed.value, dimmed.value, pager, PlayerActions(
                                 queue = { go(QUEUE) },
                                 lyrics = { go(LYRICS) },
                                 volume = { go(VOLUME) },
@@ -128,7 +129,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
                     }
                 }
                 composable(QUEUE) { RemoteTheme(seed.value) { QueueScreen(model, remote.playing, true, ::toPlayer) } }
-                composable(LYRICS) { RemoteTheme(seed.value) { LyricsScreen(model, remote, cover.value, dimmed.value) } }
+                composable(LYRICS) { RemoteTheme(seed.value) { LyricsScreen(model, remote, cover.value?.image, dimmed.value) } }
                 composable(DEVICES) { RemoteTheme(seed.value) { DevicesScreen(model, remote, { go(SAVED) }, ::toPlayer) } }
                 composable(MORE) {
                     RemoteTheme(seed.value) { MoreScreen(model, remote, { go(QUEUE) }, { go(LYRICS) }, { go(DEVICES) }, { go(SETTINGS) }, ::addTo, ::toPlayer) }
@@ -147,7 +148,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
                     }
                 }
             }
-            RemoteTheme(seed.value) { Notice(model) }
+            Notice(model, seed)
         }
     }
 }
@@ -167,14 +168,25 @@ private fun Home(model: RemoteModel, remote: Remote, cover: ImageBitmap?, seed: 
     } }
     // A drag to the library and back moves the pager too, but never shows the page on the other side.
     val seen by remember(pager) { derivedStateOf { pager.currentPage < PLAYER || pager.targetPage < PLAYER || (pager.currentPage == PLAYER && pager.currentPageOffsetFraction < 0f) } }
-    // Read while the library is out of view, so no cover changes under the finger.
+    // Read while the library is out of view, so no cover changes under the finger. A dimmed screen needs none until it's lit again.
     val away = pager.settledPage != LIBRARY
-    LaunchedEffect(away, remote.state?.playback?.run { album to title.isEmpty() }) { if (away || model.recent.isEmpty()) model.readRecent() }
+    val album = remote.state?.playback?.run { album to title.isEmpty() }
+    var readFor by remember { mutableStateOf<Any?>(null) }
+    LaunchedEffect(away, album, ambient) {
+        if (ambient) return@LaunchedEffect
+        if (!away) { readFor = null; if (model.recent.isEmpty()) model.readRecent(); return@LaunchedEffect }
+        if (readFor == album) return@LaunchedEffect
+        model.readRecent()
+        readFor = album
+    }
+    // The player and its cover come first.
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(SETTLED); settled = true }
     HorizontalPagerScaffold(pager, pageIndicator = if (ambient) null else ({ androidx.wear.compose.material3.HorizontalPageIndicator(pager) })) {
         // The library is ready before the first swipe to it, which a watch would otherwise stutter or miss.
-        HorizontalPager(pager, beyondViewportPageCount = 1) { page ->
+        HorizontalPager(pager, beyondViewportPageCount = if (settled) 1 else 0) { page ->
             AnimatedPage(page, pager) {
-                RemoteTheme(seed) {
+                RemoteTheme(seed, smooth = page == pager.currentPage) {
                     when (page) {
                         LIBRARY -> LibraryPage(model, { node, title -> browse(node, title, "") }, { browse(Node.Search, "Search", it) }, saved, settings, played)
                         PLAYER -> ScreenScaffold { PlayerPage(model, remote, cover, ambient, actions) }
@@ -189,15 +201,15 @@ private fun Home(model: RemoteModel, remote: Remote, cover: ImageBitmap?, seed: 
 
 /** What an action did, for two seconds. */
 @Composable
-private fun Notice(model: RemoteModel) {
+private fun Notice(model: RemoteModel, seed: State<Color?>) {
     var shown by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(model) { while (true) { shown = model.notice.receive(); delay(2_000); shown = null } }
-    shown?.let { text ->
+    shown?.let { text -> RemoteTheme(seed.value) {
         Box(Modifier.fillMaxSize().padding(horizontal = 24.dp), Alignment.Center) {
             Text(text, Modifier.background(MaterialTheme.colorScheme.primaryContainer, CircleShape).padding(horizontal = 16.dp, vertical = 10.dp),
                 color = MaterialTheme.colorScheme.onPrimaryContainer, textAlign = TextAlign.Center, maxLines = 3)
         }
-    }
+    } }
 }
 
 private const val LIBRARY = 2
@@ -212,6 +224,7 @@ private const val SETTINGS = "settings"
 private const val SAVED = "saved"
 private const val BROWSE = "browse"
 private const val PATIENCE = 5_000L
+private const val SETTLED = 500L
 
 private fun code(bytes: ByteArray) = "=" + Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
 private fun decode(text: String) = Base64.decode(text.drop(1), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)

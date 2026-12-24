@@ -1,14 +1,13 @@
 package dev.rufinwear.wear
 
-import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.LruCache
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.rufinwear.protocol.Command
@@ -24,6 +23,8 @@ import dev.rufinwear.protocol.Request
 import dev.rufinwear.protocol.Row
 import dev.rufinwear.protocol.State
 import dev.rufinwear.protocol.Status
+import java.io.File
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -89,6 +90,14 @@ data class Remote(
         else -> this
     }
 
+    /** Whether there is anything new to show after [before], other than the time that passed. */
+    fun tellsMoreThan(before: Remote): Boolean {
+        val (old, new) = (before.state ?: return true) to (state ?: return true)
+        fun Remote.phonePosition() = copy(target = null).position(at)
+        val drift = abs(phonePosition() - before.copy(target = null).position(at))
+        return drift > DRIFT || new.copy(playback = new.playback.copy(positionMs = old.playback.positionMs)) != old || copy(state = before.state, at = before.at) != before
+    }
+
     fun position(now: Long): Long = playback.run {
         if (status != Status.Playing || loading || durationMs <= 0) positionMs else (positionMs + now - if (onWatch) ownAt else at).coerceIn(0, durationMs)
     }
@@ -96,6 +105,9 @@ data class Remote(
     companion object {
         /** The [target] that is the watch itself; a paired device's id is a long key. */
         const val WATCH = "watch"
+
+        /** How far off a position may be before it is set right. */
+        private const val DRIFT = 300L
     }
 }
 
@@ -120,6 +132,15 @@ fun Reply.QueueRows.moved(from: Int, to: Int): Reply.QueueRows {
     return copy(rows = rows.toMutableList().apply { add(to, removeAt(from)) }, current = now)
 }
 
+/** Whether [position] is in these rows with some around it, as far as the queue has them. */
+private fun Reply.QueueRows.reaches(position: Int?): Boolean {
+    if (position == null) return false
+    val last = first + rows.lastIndex
+    return position in first..last && (first == 0 || position - first >= AROUND) && (last >= total - 1 || last - position >= AROUND)
+}
+
+private const val AROUND = 20
+
 /** Keys that stay with a song when others around it move, also for a song that is in the queue twice. */
 private fun List<Row>.keyed(): List<Row> {
     val seen = HashMap<String?, Int>()
@@ -134,7 +155,8 @@ data class Place(val song: Song, val ms: Long, val since: Long, val runs: Boolea
 }
 
 /** What the watch has of its own: the songs saved on it, their player, and the work of saving. */
-class OnWatch(val saved: Saved, val player: WatchPlayer, val saving: StateFlow<Saving?>, val save: () -> Unit)
+class OnWatch(val saved: Saved, val player: WatchPlayer, val saving: StateFlow<Saving?>,
+    /** Where the covers the phone sent are kept; null to keep none. */ val covers: File? = null, val save: () -> Unit)
 
 class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins: Pins, private val own: OnWatch) : ViewModel() {
     val saved get() = own.saved
@@ -156,13 +178,15 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
 
     /** Follows the phone for as long as it runs, which is while the app shows. */
     suspend fun follow(ambient: StateFlow<Boolean>) {
+        var failed = 0
         while (true) {
             val since = remote.value.takeIf { it.trouble == null }?.state?.revision ?: 0
             read(Request.Watch(since, WAIT))
             val lost = remote.value.trouble != null
-            if (lost) delay(RETRY)
-            // A raised wrist wants to see what plays now. Without a phone that is known only for the watch itself.
-            if (ambient.value && (!lost || remote.value.onWatch)) withTimeoutOrNull(AMBIENT_PAUSE) { ambient.first { !it } }
+            failed = if (lost) failed + 1 else 0
+            if (lost) delay(if (failed > GAP_TRIES && !ambient.value) SELDOM_RETRY else RETRY)
+            // A raised wrist wants to see what plays now. A gap in the connection may be over in a moment, but not a phone that is away.
+            if (ambient.value && (!lost || failed > GAP_TRIES || remote.value.onWatch)) withTimeoutOrNull(AMBIENT_PAUSE) { ambient.first { !it } }
         }
     }
 
@@ -180,7 +204,9 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
             val turned = it.state?.playback?.volume?.takeIf { clock() - turnedAt < VOLUME_SETTLES }
             val state = if (turned == null || told.playback.volume == null) told else told.copy(playback = told.playback.copy(volume = turned))
             // A device that left the profile can't be the one controlled.
-            it.copy(state = state, trouble = null, at = clock(), target = it.target?.takeIf { id -> id == Remote.WATCH || state.peers.any { peer -> peer.id == id } }).placed(clock())
+            val now = it.copy(state = state, trouble = null, at = clock(), target = it.target?.takeIf { id -> id == Remote.WATCH || state.peers.any { peer -> peer.id == id } }).placed(clock())
+            // What says the same as before is left as it is, so nothing is drawn again for it.
+            if (now.tellsMoreThan(it)) now else it
         }
     } catch (failure: Exception) {
         if (failure is CancellationException) throw failure
@@ -281,7 +307,13 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
     fun repeat(mode: dev.rufinwear.protocol.Repeat) = command(Command.SetRepeat(mode)) { copy(repeat = mode) }
     fun autoDj(on: Boolean) = command(Command.AutoDj(on)) { copy(autoDj = on) }
     fun sleep(minutes: Int) = command(Command.Sleep(minutes)) { copy(sleeping = minutes > 0) }
-    fun jump(position: Int) = command(Command.Jump(position))
+
+    /** Plays the song at [position] of the queue, once the changes before it are made: they move the songs. */
+    fun jump(position: Int) {
+        if (remote.value.onWatch) return own.player.command(Command.Jump(position))
+        val target = remote.value.target
+        act { editOrder.withLock { link.get(Request.Do(Command.Jump(position), target)) } }
+    }
     fun favorite() {
         if (remote.value.onWatch) return
         val playing = remote.value.state?.playback ?: return
@@ -336,9 +368,9 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
 
     private suspend fun followOwn() {
         // An app that is opened while the watch plays shows that.
-        if (own.player.playback.value?.status == Status.Playing) control(Remote.WATCH)
+        if (own.player.playback.value?.playback?.status == Status.Playing) control(Remote.WATCH)
         own.player.playback.collect { playing ->
-            remote.update { it.copy(own = playing, ownAt = clock(), target = it.target.takeIf { target -> playing != null || target != Remote.WATCH }) }
+            remote.update { it.copy(own = playing?.playback, ownAt = playing?.at ?: 0, target = it.target.takeIf { target -> playing != null || target != Remote.WATCH }) }
         }
     }
 
@@ -493,8 +525,14 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
     /** Keeps a queue that was opened before up to date, shown or not, so it is right the next time. */
     private suspend fun keepQueue() = remote.map { it.playing?.run { Triple(it.onWatch, order, queuePosition) } }.distinctUntilChanged().collectLatest {
         if (!queueOpened || editing > 0) return@collectLatest
-        try { readQueue() } catch (failure: Exception) {
-            if (failure is CancellationException) throw failure
+        // The next song of the same queue, well within what was read.
+        if (queued?.let { queue -> !queue.edited && queue.order == remote.value.playing?.order && queue.rows.reaches(it?.third) } == true) return@collectLatest
+        // The one on the screen is of an order that is gone, so a gap in the connection doesn't end it.
+        repeat(QUEUE_TRIES) {
+            try { return@collectLatest readQueue() } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                delay(RETRY)
+            }
         }
     }
 
@@ -511,34 +549,26 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
 
     suspend fun ask(request: Request): Reply = link.get(request)
 
-    private val covers = LruCache<String, ImageBitmap>(48)
+    private val covers = Covers(link, own.saved, viewModelScope, own.covers)
 
-    /** The cover [key] about [size] pixels wide, or null when there is none. One that fails to come is asked for again. */
-    suspend fun cover(key: String, size: Int): ImageBitmap? {
-        val id = "$size $key"
-        covers[id]?.let { return it }
-        withContext(Dispatchers.IO) { saved.cover(key)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } }?.let { found ->
-            return found.asImageBitmap().also { covers.put(id, it) }
-        }
-        var tries = 0
-        var bytes: ByteArray? = null
-        while (bytes == null) bytes = try { (link.get(Request.Art(key, size)) as Reply.Image).bytes } catch (failure: Exception) {
-            if (failure is CancellationException) throw failure
-            if (++tries == COVER_TRIES) return null
-            delay(RETRY)
-            null
-        }
-        val image = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
-        // One that is missing may still come: Rufin fetches covers from a server as they are needed.
-        image?.let { covers.put(id, it) }
-        return image
+    suspend fun cover(key: String, size: Int): ImageBitmap? = covers.get(key, size)
+    fun coverAtHand(key: String, size: Int): ImageBitmap? = covers.atHand(key, size)
+    suspend fun seed(key: String, cover: ImageBitmap): Color? = covers.seed(key, cover)
+    fun seedAtHand(key: String): Covers.Seed? = covers.seedAtHand(key)
+
+    /** The first rows of the library's pages as they were, to show while they are read again. */
+    private val pages = LruCache<Pair<Node, String>, Reply.Page>(24)
+    fun pageAtHand(node: Node, query: String): Reply.Page? = pages[node to query]
+    fun keepPage(node: Node, query: String, page: Reply.Page) {
+        // A mix is named by its place on Home, which may hold another one by now.
+        if (node != Node.Home && node !is Node.AddTo) pages.put(node to query, page)
     }
-
-    fun coverAtHand(key: String, size: Int): ImageBitmap? = covers["$size $key"]
 
     /** Gets the covers of the song after this one, so they are here when it starts. */
     suspend fun prepareNext(vararg sizes: Int) {
-        val queue = try { link.get(Request.Queue(NEAR)) as Reply.QueueRows } catch (failure: Exception) {
+        val playing = remote.value.playing
+        val read = queued?.takeIf { !it.edited && !remote.value.onWatch && it.order == playing?.order && it.rows.reaches(playing?.queuePosition) }?.rows
+        val queue = read?.copy(current = playing?.queuePosition) ?: try { link.get(Request.Queue(NEAR)) as Reply.QueueRows } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             return
         }
@@ -550,11 +580,14 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
     fun clock() = SystemClock.elapsedRealtime()
 
     private companion object {
-        const val WAIT = 5_000L
+        const val WAIT = 10_000L
+
+        /** How often a phone that doesn't answer is asked again soon. */
+        const val GAP_TRIES = 4
+        const val SELDOM_RETRY = 5_000L
         const val LYRICS_TRIES = 12
         const val LYRICS_AGAIN = 500L
         const val RETRY = 2_000L
-        const val COVER_TRIES = 3
         const val QUEUE_TRIES = 15
         /** The tracks before, now and after. */
         const val NEAR = 3

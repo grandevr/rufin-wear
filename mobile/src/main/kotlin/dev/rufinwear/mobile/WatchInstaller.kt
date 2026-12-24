@@ -60,6 +60,9 @@ interface Adb {
     /** The device's kinds, such as "nosdcard,watch". */
     suspend fun kind(at: Address): String
     suspend fun install(at: Address, app: ByteArray)
+
+    /** Has the watch prepare the app now. By itself it does so only some night on the charger, and starts the app slowly until then. */
+    suspend fun prepare(at: Address) = Unit
 }
 
 /** Installs the watch app this app carries, over the watch's wireless debugging. */
@@ -100,6 +103,11 @@ class WatchInstaller(private val context: Context, private val scope: CoroutineS
             if ("watch" !in adb.kind(watch)) fail("${watch.host} isn't a watch. Type the address your watch shows.")
             state.value = Install.Working("Installing…")
             adb.install(watch, app())
+            // The app works without it.
+            try { adb.prepare(watch) } catch (failure: Exception) {
+                if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
+                Log.w("RufinWear", "The watch app was not prepared", failure)
+            }
             installed()
             return Install.Done
         }
@@ -132,7 +140,7 @@ class WatchInstaller(private val context: Context, private val scope: CoroutineS
     }
 }
 
-private class OverWifi(context: Context, private val scope: CoroutineScope) : Adb {
+private class OverWifi(private val context: Context, private val scope: CoroutineScope) : Adb {
     private val key = File(context.filesDir, "adb.pem")
     private val ready by lazy { KadbCert.configure(OkioFilePrivateKeyStore(key.toOkioPath())); KadbCert.ensureReady() }
 
@@ -152,5 +160,15 @@ private class OverWifi(context: Context, private val scope: CoroutineScope) : Ad
 
     override suspend fun install(at: Address, app: ByteArray) = within(180_000) {
         Kadb.create(at.host, at.port, 8_000, 120_000).use { it.install(Buffer().write(app), app.size.toLong(), "-r") }
+    }
+
+    override suspend fun prepare(at: Address) = within(60_000) {
+        val name = context.packageName
+        Kadb.create(at.host, at.port, 8_000, 55_000).use {
+            // The app carries a list of what it needs to start, which goes to the system first.
+            it.shell("am broadcast --include-stopped-packages -a androidx.profileinstaller.action.INSTALL_PROFILE $name/androidx.profileinstaller.ProfileInstallReceiver")
+            it.shell("cmd package compile -f -m speed-profile $name")
+        }
+        Unit
     }
 }

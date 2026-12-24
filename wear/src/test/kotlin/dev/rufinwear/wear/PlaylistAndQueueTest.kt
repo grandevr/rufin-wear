@@ -80,6 +80,8 @@ class PlaylistAndQueueTest(private val size: Int) {
         val songs = songs.toMutableList()
         @Volatile var slow = 60L
         @Volatile var holds = false
+        @Volatile var gap = false
+        @Volatile var jumped: String? = null
         @Volatile var state = State(1, Playback(Status.Paused, songs[playing], "Artist", uri = "u:${songs[playing]}", art = "a${songs[playing]}", durationMs = 180_000, positionMs = 50_000, canSeek = true,
             volume = 0.5f, queuePosition = playing, queueTotal = songs.size, queueRevision = 1))
         fun change(position: Int? = state.playback.queuePosition) {
@@ -91,7 +93,7 @@ class PlaylistAndQueueTest(private val size: Int) {
             asked += request
             return when (request) {
                 is Request.Watch -> { if (request.since == state.revision) delay(150); Reply.Current(state) }
-                is Request.Queue -> { val now = songs.toList(); val at = state.playback.queuePosition; delay(slow); Reply.QueueRows(now.mapIndexed { i, it -> Row("q$i", it, "Artist", "a$it", uri = "u:$it") }, 0, at, now.size) }
+                is Request.Queue -> { if (gap) throw TroubleException(Trouble.NoPhone); val now = songs.toList(); val at = state.playback.queuePosition; delay(slow); Reply.QueueRows(now.mapIndexed { i, it -> Row("q$i", it, "Artist", "a$it", uri = "u:$it") }, 0, at, now.size) }
                 is Request.Art -> Reply.Image(cover(request.key))
                 is Request.Do -> { edit(request.command); Reply.Done }
                 is Request.AddToPlaylist -> Reply.Added(if (holds) 0 else 1)
@@ -119,6 +121,7 @@ class PlaylistAndQueueTest(private val size: Int) {
                     val before = command.before ?: (songs.size + 1)
                     songs.add(if (before > command.position) before - 1 else before, song); change(songs.indexOf(playing))
                 }
+                is Command.Jump -> jumped = songs[command.position]
                 else -> Unit
             }
         }
@@ -222,6 +225,30 @@ class PlaylistAndQueueTest(private val size: Int) {
         until("the same song plays") { model.now.value.state!!.playback.queuePosition == 1 && model.queued!!.rows.current == 1 }
         pick("Two", "Remove"); await(hasText("Undo")); pass(4)
         until("out") { phone.songs == listOf("Three", "Five", "One", "Four") }
+    }
+
+    @Test fun `a song picked right after a change is the one that was tapped`() {
+        val phone = Phone("One", "Two", "Three", "Four", "Five"); phone.slow = 400; val model = show(phone)
+        openQueue()
+        ui.runOnUiThread {
+            model.moveInQueue(model.queued!!.rows.rows[4].key, -2)
+            assertEquals("Five", model.queued!!.rows.rows[2].title)
+            model.jump(2)
+        }
+        until("it plays") { phone.jumped != null }
+        assertEquals("Five", phone.jumped)
+    }
+
+    @Test fun `a queue that changed during a gap in the connection is read once that is over`() {
+        val phone = Phone("One", "Two", "Three"); val model = show(phone)
+        openQueue()
+        phone.gap = true
+        val before = phone.asked.count { it is Request.Queue }
+        phone.songs.add(2, "New"); phone.change()
+        until("it was asked for") { phone.asked.count { it is Request.Queue } > before }
+        phone.gap = false
+        pass(3); await(hasText("Queue · 4"))
+        assertEquals(phone.songs, model.queued!!.rows.rows.map { it.title })
     }
 
     @Test fun `the ways back still work from the queue`() {

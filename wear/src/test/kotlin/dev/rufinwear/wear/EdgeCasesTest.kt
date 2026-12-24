@@ -436,4 +436,50 @@ class EdgeCasesTest {
         ambient.value = false
         ui.waitUntil(2_000) { Thread.sleep(20); model.now.value.playback.title == "Another" }
     }
+
+    @Test fun `news that says nothing new leaves the screen as it is`() {
+        val phone = Phone(); val model = show(phone)
+        val before = model.now.value
+        val asked = phone.asked.size
+        ui.waitUntil(5_000) { Thread.sleep(20); phone.asked.size > asked + 3 }
+        assertTrue(before === model.now.value)
+        phone.state = phone.state.copy(revision = 2, playback = phone.state.playback.copy(positionMs = 90_000))
+        ui.waitUntil(5_000) { Thread.sleep(20); model.now.value.position(model.clock()) >= 90_000 }
+    }
+
+    @Test fun `a list opened again shows at once, and then what changed`() {
+        val title = java.util.concurrent.atomic.AtomicReference("First")
+        val gate = java.util.concurrent.atomic.AtomicReference(kotlinx.coroutines.CompletableDeferred(Unit))
+        val phone = object : Phone() {
+            override suspend fun answer(request: Request): Reply {
+                if (request !is Request.Browse || request.node != Node.Genres) return super.answer(request)
+                gate.get().await()
+                return Reply.Page(listOf(Row("a", title.get())), false)
+            }
+        }
+        show(phone); open("Genres"); await("First"); back()
+        title.set("Changed"); gate.set(kotlinx.coroutines.CompletableDeferred())
+        ui.onAllNodes(hasText("Genres")).onFirst().performClick(); ui.waitForIdle()
+        await("First")
+        gate.get().complete(Unit)
+        await("Changed")
+    }
+
+    @Test fun `the next song of the same queue doesn't have it read again`() {
+        val phone = object : Phone() {
+            override suspend fun answer(request: Request) = if (request !is Request.Queue) super.answer(request) else
+                Reply.QueueRows(List(100) { Row("q$it", "Queued $it") }, 0, state.playback.queuePosition, 100)
+        }
+        phone.state = phone.state.copy(playback = phone.state.playback.copy(queueRevision = 1, queueTotal = 100, queuePosition = 0))
+        val model = show(phone)
+        swipe { swipeUp(startY = bottom * 0.8f, endY = bottom * 0.2f) }; await("Queued 0"); back(); awaitPlayer()
+        fun reads() = phone.asked.count { it is Request.Queue && it.limit > 3 }
+        val before = reads()
+        phone.state = State(2, phone.state.playback.copy(title = "Next", uri = "next", queuePosition = 1))
+        await("Next"); Thread.sleep(500); ui.waitForIdle()
+        assertEquals(before, reads())
+        phone.state = State(3, phone.state.playback.copy(title = "Far", uri = "far", queuePosition = 90, queueRevision = 2))
+        ui.waitUntil(5_000) { Thread.sleep(20); ui.waitForIdle(); reads() > before }
+        assertTrue(model.queued != null)
+    }
 }

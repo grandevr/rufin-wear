@@ -5,7 +5,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -56,17 +55,35 @@ internal class PeerSeek(private val client: RufinClient, private val tracker: St
     /** Rufin makes no offer while it plays itself. */
     private fun quiet() { if (tracker.playing) throw IllegalStateException("Pause your phone first to skip there") }
 
-    /** Pauses [peer] and tells where; [known] is the offer from before. */
+    /**
+     * Pauses [peer] and tells where; [known] is the offer from before. Rufin offers only what stopped after the phone
+     * itself did, and may note the phone's own pause a moment late. Then the device has to stop once more to be the last.
+     */
     private suspend fun stop(peer: String, known: String?): Long {
-        control(peer, "pause", null)
-        return withTimeoutOrNull(PATIENCE) {
-            while (true) {
-                val offer = client.get("/api/connect").offer(peer)
-                if (offer != null && offer.text("key") != known) return@withTimeoutOrNull offer.position()
-                delay(LOOK)
-            }
-            @Suppress("UNREACHABLE_CODE") null
-        } ?: throw IllegalStateException("Rufin didn't tell its position")
+        repeat(TRIES) { tried ->
+            if (tried > 0) { control(peer, "play", null); delay(MOVES_ON) }
+            control(peer, "pause", null)
+            place(peer, known)?.let { return it }
+        }
+        throw IllegalStateException("Rufin didn't tell its position")
+    }
+
+    /** Where [peer] stopped, once there is an offer other than [known] that tells it. */
+    private suspend fun place(peer: String, known: String?): Long? {
+        val asked = System.nanoTime()
+        fun since() = (System.nanoTime() - asked) / 1_000_000
+        var played = false
+        var stopped: Long? = null
+        while (since() < PATIENCE) {
+            val connect = client.get("/api/connect")
+            val offer = connect.offer(peer)
+            if (offer != null && offer.text("key") != known) return offer.position()
+            // Once the pause came through, the offer comes with it or not at all. One that was told before is no news.
+            if (connect.list("sessions").any { it.text("device") == peer && it.flag("playing") }) { played = true; stopped = null }
+            else if (played) { if (stopped == null) stopped = since() else if (since() - stopped > GRACE) return null }
+            delay(LOOK)
+        }
+        return null
     }
 
     private fun JsonObject.offer(peer: String) = obj("continuation")?.takeIf { it.text("device") == peer }
@@ -74,6 +91,9 @@ internal class PeerSeek(private val client: RufinClient, private val tracker: St
     private companion object {
         const val PATIENCE = 3_000L
         const val LOOK = 40L
+        const val TRIES = 3
+        const val GRACE = 700L
+        const val MOVES_ON = 400L
         const val RECENT = 4_000L
     }
 }

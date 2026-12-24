@@ -18,7 +18,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -77,7 +76,7 @@ class RufinClient(private val store: SignInStore) {
     }
 
     /** The data of each server-sent event named [event] on [path], until the connection ends. */
-    fun events(path: String, event: String): Flow<JsonObject> = flow {
+    fun events(path: String, event: String): Flow<String> = flow {
         val call = streaming.newCall(request(path))
         currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { call.cancel() }
         call.await().checked().use { response ->
@@ -93,7 +92,7 @@ class RufinClient(private val store: SignInStore) {
                 } ?: break
                 when {
                     line.startsWith("event:") -> name = line.substring(6).trim()
-                    line.startsWith("data:") && name == event -> emit(Json.parseToJsonElement(line.substring(5)).jsonObject)
+                    line.startsWith("data:") && name == event -> emit(line.substring(5))
                     line.isEmpty() -> name = ""
                 }
             }
