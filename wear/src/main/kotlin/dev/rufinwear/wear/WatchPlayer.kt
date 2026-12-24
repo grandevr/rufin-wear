@@ -1,5 +1,6 @@
 package dev.rufinwear.wear
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
@@ -7,6 +8,8 @@ import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.concurrent.futures.await
 import androidx.media3.common.AudioAttributes
@@ -32,20 +35,24 @@ import dev.rufinwear.protocol.Repeat
 import dev.rufinwear.protocol.Reply
 import dev.rufinwear.protocol.Row
 import dev.rufinwear.protocol.Status
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
+/** [playback] as it was at the moment [at], on the clock that also runs while the watch sleeps. */
+data class Playing(val playback: Playback, val at: Long)
+
 /** The player on the watch itself, for the songs saved here. It is called from the main thread. */
 interface WatchPlayer {
     /** What it plays, in the words the phone uses for what that plays; null while it has nothing. */
-    val playback: StateFlow<Playback?>
+    val playback: StateFlow<Playing?>
     fun play(songs: List<SavedSong>, start: Int, shuffle: Boolean)
     fun command(command: Command)
     fun pause()
@@ -58,12 +65,15 @@ class SessionPlayer(private val context: Context, private val saved: Saved) : Wa
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val audio = context.getSystemService(AudioManager::class.java)
     private val steps = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-    private val now = MutableStateFlow<Playback?>(null)
-    override val playback: StateFlow<Playback?> = now
+    private val alarms = context.getSystemService(AlarmManager::class.java)
+    private val now = MutableStateFlow<Playing?>(null)
+    override val playback: StateFlow<Playing?> = now
 
     private var controller: MediaController? = null
     private var connecting: Job? = null
-    private var sleep: Job? = null
+    private var sleep: AlarmManager.OnAlarmListener? = null
+    /** How many songs in a row could not be played. */
+    private var failed = 0
     /** Counts down, so that its queues are never taken for the phone's. */
     private var revision = -1L
 
@@ -72,10 +82,15 @@ class SessionPlayer(private val context: Context, private val saved: Saved) : Wa
         val before = connecting?.takeIf { it.isActive }
         connecting = scope.launch {
             before?.join()
-            val player = controller?.takeIf { it.isConnected } ?: MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java)))
+            val player = controller?.takeIf { it.isConnected } ?: try { MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java)))
                 .setListener(object : MediaController.Listener {
                     override fun onDisconnected(gone: MediaController) { if (controller == gone) { controller = null; now.value = null } }
                 }).buildAsync().await().also { it.addListener(this@SessionPlayer); controller = it; tell(it) }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                Log.w("RufinWear", "The watch's player did not start", failure)
+                return@launch
+            }
             action(player)
         }
     }
@@ -86,6 +101,7 @@ class SessionPlayer(private val context: Context, private val saved: Saved) : Wa
                 .setArtworkUri(song.art?.takeIf(saved::hasCover)?.let { Uri.fromFile(saved.coverFile(it)) })
                 .setExtras(Bundle().apply { putString(ART, song.art) }).build()).build()
         }
+        failed = 0
         player.shuffleModeEnabled = shuffle
         // Shuffled, it starts anywhere, unless a song was picked.
         player.setMediaItems(items, if (shuffle && start == 0) items.indices.random() else start, C.TIME_UNSET)
@@ -105,7 +121,8 @@ class SessionPlayer(private val context: Context, private val saved: Saved) : Wa
             }
             Command.Next -> player.seekToNext()
             Command.Previous -> player.seekToPrevious()
-            is Command.SeekBy -> player.seekTo((player.currentPosition + command.ms).coerceIn(0, player.duration.coerceAtLeast(0)))
+            // Until a song is loaded its length isn't known.
+            is Command.SeekBy -> if (player.duration != C.TIME_UNSET) player.seekTo((player.currentPosition + command.ms).coerceIn(0, player.duration.coerceAtLeast(0)))
             is Command.SeekTo -> player.seekTo(command.ms)
             is Command.Volume -> {
                 val level = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -127,8 +144,11 @@ class SessionPlayer(private val context: Context, private val saved: Saved) : Wa
                 player.moveMediaItem(command.position, if (to > command.position) to - 1 else to)
             }
             is Command.Sleep -> {
-                sleep?.cancel()
-                sleep = if (command.minutes <= 0) null else scope.launch { delay(command.minutes * 60_000L); sleep = null; controller?.pause(); controller?.let(::tell) }
+                sleep?.let(alarms::cancel)
+                // An alarm, since the watch's processor may sleep while its sound chip plays, and a plain wait would sleep with it.
+                sleep = if (command.minutes <= 0) null else AlarmManager.OnAlarmListener { sleep = null; controller?.pause(); controller?.let(::tell) }.also {
+                    alarms.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + command.minutes * 60_000L, "sleep timer", it, null)
+                }
                 tell(player)
             }
             is Command.AutoDj, is Command.Favorite -> Unit
@@ -179,15 +199,17 @@ class SessionPlayer(private val context: Context, private val saved: Saved) : Wa
     override fun onTimelineChanged(timeline: Timeline, reason: Int) { if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) revision-- }
     override fun onShuffleModeEnabledChanged(on: Boolean) { revision-- }
     override fun onEvents(player: Player, events: Player.Events) = tell(player)
-    /** A file that can't be played, or was removed meanwhile, doesn't end the rest. */
+    override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) failed = 0 }
+    /** A file that can't be played, or was removed meanwhile, doesn't end the rest. When none can, a repeated queue would go round for ever. */
     override fun onPlayerError(error: PlaybackException) {
         val player = controller ?: return
-        if (player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare() }
+        if (++failed < player.mediaItemCount && player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare() }
     }
 
     private fun tell(player: Player) {
         val item = player.currentMediaItem
-        now.value = if (item == null) null else Playback(
+        val at = SystemClock.elapsedRealtime()
+        val told = if (item == null) null else Playback(
             status = when {
                 player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED -> Status.Paused
                 player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE -> Status.Playing
@@ -203,10 +225,21 @@ class SessionPlayer(private val context: Context, private val saved: Saved) : Wa
             canSeek = player.duration != C.TIME_UNSET, sleeping = sleep != null,
             queuePosition = order(player).indexOf(player.currentMediaItemIndex).takeIf { it >= 0 }, queueTotal = player.mediaItemCount, queueRevision = revision,
         )
+        // With its moment: a song that starts over, or a line sung again, is at the very place that was told before.
+        if (told == null) now.value = null else if (now.value?.tells(told, at) != true) now.value = Playing(told, at)
     }
 
     private companion object { const val ART = "art" }
 }
+
+/** Whether [other], true at the moment [now], is only what this is by then. */
+internal fun Playing.tells(other: Playback, now: Long): Boolean {
+    val moved = if (playback.status == Status.Playing && !playback.loading) now - at else 0
+    return playback.copy(positionMs = other.positionMs) == other && abs(playback.positionMs + moved - other.positionMs) < CLOSE
+}
+
+/** Too little for the eye, in milliseconds. */
+private const val CLOSE = 200L
 
 /** Plays the songs that are saved on the watch, as the media app of the system's controls. */
 @OptIn(UnstableApi::class)

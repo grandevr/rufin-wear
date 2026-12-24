@@ -39,9 +39,11 @@ class CoversTest {
     @After fun close() = scope.cancel()
 
     private inner class Phone(private val old: Boolean = false) : PhoneLink {
+        var broken = false
         val asked = CopyOnWriteArrayList<Request>()
         override suspend fun ask(request: Request): Reply {
             asked += request
+            if (broken) return Reply.Failed(Problem.Failed, "Rufin answered 500")
             return when (request) {
                 is Request.Art -> Reply.Image(if (request.key == "u:none") ByteArray(0) else picture)
                 is Request.Arts -> if (old) Reply.Failed(Problem.Failed, "Update Rufin Wear on the phone and on the watch")
@@ -53,6 +55,8 @@ class CoversTest {
     }
     private fun covers(phone: PhoneLink, folder: File? = null) = Covers(phone, nothingSaved().saved, scope, folder)
     private fun <T> wait(vararg work: Deferred<T>): List<T> {
+        // The storage is looked at in real time, before any of the watch's goes by.
+        repeat(20) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
         val end = System.currentTimeMillis() + 10_000
         while (work.any { !it.isCompleted } && System.currentTimeMillis() < end) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20)); Thread.sleep(5) }
         return work.map { it.getCompleted() }
@@ -75,6 +79,15 @@ class CoversTest {
         assertTrue(covers.all("u:d", "u:e").all { it != null })
         assertEquals("asked for several only once", 1, phone.asked.count { it is Request.Arts })
         assertEquals(5, phone.asked.count { it is Request.Art })
+    }
+
+    @Test fun `covers that fail once still come together the next time`() {
+        val phone = Phone().apply { broken = true }; val covers = covers(phone)
+        assertTrue(covers.all("u:a", "u:b").all { it == null })
+        phone.broken = false
+        val before = phone.asked.size
+        assertTrue(covers.all("u:c", "u:d", "u:e", "u:f", "u:g", "u:h").all { it != null })
+        assertTrue("several are still asked for at once", phone.asked.drop(before).any { it is Request.Arts })
     }
 
     @Test fun `a cover is kept for the next start, but not one that changes with its list`() {

@@ -75,7 +75,7 @@ class MusicServer(private val client: RufinClient, private val store: MusicStore
         if (full.toHttpUrlOrNull() == null) throw MusicTrouble(Problem.MusicServerAway, "That address doesn't look right.")
         val salt = ByteArray(12).also(SecureRandom()::nextBytes).hex()
         val signIn = MusicSignIn(source, full, user.trim(), salt, MessageDigest.getInstance("MD5").digest((password + salt).encodeToByteArray()).hex())
-        ask(signIn, "ping")
+        ask(signIn, PING)
         store.musicSignIn = signIn
     }
 
@@ -122,7 +122,8 @@ class MusicServer(private val client: RufinClient, private val store: MusicStore
 
     private fun start(link: String): Fetch {
         fetch?.job?.cancel()
-        fetch?.file?.delete()
+        // Also what was left when the app was ended in the middle of a song.
+        folder.listFiles()?.forEach { it.delete() }
         folder.mkdirs()
         val fetch = Fetch(link, File.createTempFile("song", null, folder))
         fetch.job = scope.launch(Dispatchers.IO) {
@@ -169,25 +170,34 @@ class MusicServer(private val client: RufinClient, private val store: MusicStore
     }
 
     private suspend fun ask(signIn: MusicSignIn, method: String, vararg query: Pair<String, String?>): JsonObject = runInterruptible(Dispatchers.IO) {
-        val text = open(Request.Builder().url(url(signIn, method, *query))).use { it.body.string() }
+        val text = open(Request.Builder().url(url(signIn, method, *query)), if (method == PING) Problem.MusicServerAway else Problem.SongRefused).text()
         parse(text) ?: throw MusicTrouble(Problem.MusicServerAway, "What answers there isn't a Navidrome or Subsonic server.")
     }
 
     /** The audio at [request]; a server tells a problem as a page of text instead. */
     private suspend fun answer(request: Request.Builder): Response {
-        val response = runInterruptible { open(request) }
+        val response = runInterruptible { open(request, Problem.SongRefused) }
         val type = response.header("Content-Type").orEmpty()
         if (!type.isText()) return response
-        parse(response.use { it.body.string() })
+        parse(response.text())
         throw MusicTrouble(Problem.SongRefused, "The server didn't send the song.")
     }
 
-    private fun open(request: Request.Builder): Response {
+    /** An answer to [request]. What it means that the server answers with some other failure is [otherwise]. */
+    private fun open(request: Request.Builder, otherwise: Problem): Response {
         val response = try { http.newCall(request.header("User-Agent", RufinClient.AGENT).build()).execute() } catch (failure: IOException) { throw away(failure) }
         if (response.isSuccessful) return response
         response.close()
-        throw MusicTrouble(if (response.code in setOf(401, 403)) Problem.NoMusicServer else Problem.MusicServerAway, "The server answered ${response.code}.")
+        throw MusicTrouble(when (response.code) {
+            401, 403 -> Problem.NoMusicServer
+            // It is busy, or what stands before it can't reach it.
+            408, 429, 502, 503, 504 -> Problem.MusicServerAway
+            else -> otherwise
+        }, "The server answered ${response.code}.")
     }
+
+    /** The connection can also end in the middle of an answer. */
+    private fun Response.text(): String = try { use { it.body.string() } } catch (failure: IOException) { throw away(failure) }
 
     /** What the server said; null when it isn't Subsonic's form of an answer. Fails when it says no. */
     private fun parse(text: String): JsonObject? {
@@ -212,6 +222,7 @@ class MusicServer(private val client: RufinClient, private val store: MusicStore
     }
 
     companion object {
+        private const val PING = "ping"
         private val KINDS = setOf("navidrome", "subsonic")
         /** Leaves room for the rest of the message. */
         private const val PART = Wire.MAX_REPLY - 1_000L

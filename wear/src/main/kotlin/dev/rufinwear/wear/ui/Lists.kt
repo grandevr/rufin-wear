@@ -209,7 +209,7 @@ class Pages(private val model: RemoteModel, private val node: Node, private val 
         if (!more && fresh) return
         trouble = null
         // What was there the last time shows at once, until the phone has told what is there now.
-        val before = if (asked == 0 && rows.isEmpty()) model.pageAtHand(node, query)?.also { rows += it.rows; more = it.more } else null
+        val before = if (asked == 0 && rows.isEmpty()) model.pageAtHand(node, query)?.also { rows += it.rows.distinctBy(Row::key); more = it.more } else null
         try {
             val page = model.ask(Request.Browse(node, asked, PAGE, query)) as Reply.Page
             if (asked == 0) {
@@ -298,7 +298,7 @@ fun BrowseScreen(model: RemoteModel, shelf: Shelf, node: Node, title: String, st
         pages.rows.toList().forEach { row ->
             if (row.section != null && row.section != section) {
                 val heading = row.section!!
-                item(key = "section $heading") { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text(heading) } }
+                item(key = "section ${row.key}") { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text(heading) } }
             }
             section = row.section
             item(key = row.key) {

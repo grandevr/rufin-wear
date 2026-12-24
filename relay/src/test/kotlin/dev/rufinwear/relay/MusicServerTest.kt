@@ -44,7 +44,7 @@ class MusicServerTest {
                 else if (query["t"] != MessageDigest.getInstance("MD5").digest("secret${query["s"]}".toByteArray()).joinToString("") { "%02x".format(it) })
                     subsonic(""","error":{"code":40,"message":"Wrong"}""")
                 else when (path) {
-                    "/rest/stream.view" -> if (query["id"] == "gone") subsonic(""","error":{"code":70,"message":"data not found"}""") else {
+                    "/rest/stream.view" -> if (query["id"] in setOf("broken", "busy")) { call.sendResponseHeaders(if (query["id"] == "busy") 503 else 500, -1); call.close() } else if (query["id"] == "gone") subsonic(""","error":{"code":70,"message":"data not found"}""") else {
                         call.responseHeaders.add("Content-Type", "audio/ogg")
                         call.sendResponseHeaders(200, 0)
                         call.responseBody.write(song, 0, 100_000); call.responseBody.flush()
@@ -52,7 +52,7 @@ class MusicServerTest {
                         if (breaks) throw java.io.IOException("cut off")
                         call.responseBody.use { it.write(song, 100_000, song.size - 100_000) }
                     }
-                    "/rest/getLyricsBySongId.view" -> subsonic(""","lyricsList":{"structuredLyrics":[{"synced":false,"line":[{"value":"plain"}]},{"synced":true,"offset":100,"line":[{"start":1100,"value":"One"},{"start":2100,"value":"Two"}]}]}""")
+                    "/rest/getLyricsBySongId.view" -> if (query["id"] in setOf("broken", "old")) { call.sendResponseHeaders(404, -1); call.close() } else subsonic(""","lyricsList":{"structuredLyrics":[{"synced":false,"line":[{"value":"plain"}]},{"synced":true,"offset":100,"line":[{"start":1100,"value":"One"},{"start":2100,"value":"Two"}]}]}""")
                     else -> subsonic("")
                 }
             }
@@ -110,6 +110,9 @@ class MusicServerTest {
     @Test fun `what isn't there is told apart from a server that isn't`() {
         signIn()
         trouble(Problem.SongRefused) { music.part(uri("gone"), Quality.Standard, 0) }
+        trouble(Problem.SongRefused) { music.part(uri("broken"), Quality.Standard, 0) }
+        trouble(Problem.MusicServerAway) { music.part(uri("busy"), Quality.Standard, 0) }
+        assertEquals("a server that doesn't know the question", LyricsState.None, runBlocking { music.lyrics(uri("old")) }.state)
         trouble(Problem.NoMusicServer) { music.part(uri("a", "other"), Quality.Standard, 0) }
         trouble(Problem.SongRefused) { music.part("file:///song.flac", Quality.Standard, 0) }
         server.stop(0)

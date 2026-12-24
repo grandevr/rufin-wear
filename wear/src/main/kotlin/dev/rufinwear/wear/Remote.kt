@@ -307,7 +307,13 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
     fun repeat(mode: dev.rufinwear.protocol.Repeat) = command(Command.SetRepeat(mode)) { copy(repeat = mode) }
     fun autoDj(on: Boolean) = command(Command.AutoDj(on)) { copy(autoDj = on) }
     fun sleep(minutes: Int) = command(Command.Sleep(minutes)) { copy(sleeping = minutes > 0) }
-    fun jump(position: Int) = command(Command.Jump(position))
+
+    /** Plays the song at [position] of the queue, once the changes before it are made: they move the songs. */
+    fun jump(position: Int) {
+        if (remote.value.onWatch) return own.player.command(Command.Jump(position))
+        val target = remote.value.target
+        act { editOrder.withLock { link.get(Request.Do(Command.Jump(position), target)) } }
+    }
     fun favorite() {
         if (remote.value.onWatch) return
         val playing = remote.value.state?.playback ?: return
@@ -362,9 +368,9 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
 
     private suspend fun followOwn() {
         // An app that is opened while the watch plays shows that.
-        if (own.player.playback.value?.status == Status.Playing) control(Remote.WATCH)
+        if (own.player.playback.value?.playback?.status == Status.Playing) control(Remote.WATCH)
         own.player.playback.collect { playing ->
-            remote.update { it.copy(own = playing, ownAt = clock(), target = it.target.takeIf { target -> playing != null || target != Remote.WATCH }) }
+            remote.update { it.copy(own = playing?.playback, ownAt = playing?.at ?: 0, target = it.target.takeIf { target -> playing != null || target != Remote.WATCH }) }
         }
     }
 
@@ -521,8 +527,12 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
         if (!queueOpened || editing > 0) return@collectLatest
         // The next song of the same queue, well within what was read.
         if (queued?.let { queue -> !queue.edited && queue.order == remote.value.playing?.order && queue.rows.reaches(it?.third) } == true) return@collectLatest
-        try { readQueue() } catch (failure: Exception) {
-            if (failure is CancellationException) throw failure
+        // The one on the screen is of an order that is gone, so a gap in the connection doesn't end it.
+        repeat(QUEUE_TRIES) {
+            try { return@collectLatest readQueue() } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                delay(RETRY)
+            }
         }
     }
 

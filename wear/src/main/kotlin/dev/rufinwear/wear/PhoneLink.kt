@@ -85,7 +85,7 @@ class WearLink(private val context: Context) : PhoneLink {
         throw TroubleException(Trouble.NoPhone)
     } catch (_: IllegalArgumentException) {
         // An answer this version can't read.
-        throw TroubleException(Trouble.Rufin(Problem.Failed, "Update Rufin Wear on the phone and on the watch"))
+        throw TroubleException(Trouble.Rufin(Problem.Failed, Wire.OUTDATED))
     }
 
     override suspend fun openOnPhone() {

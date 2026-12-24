@@ -22,7 +22,7 @@ class RelayService : WearableListenerService() {
                 if (asked is Request.Watch) { app.store.watchVersion = asked.version; versions[nodeId] = asked.version }
                 app.relay.handle(asked)
             } catch (_: SerializationException) {
-                Reply.Failed(Problem.Failed, "Update Rufin Wear on the phone and on the watch")
+                Reply.Failed(Problem.Failed, Wire.OUTDATED)
             }
             if ((versions[nodeId] ?: 0) >= Wire.PACKS_FROM) Wire.pack(reply) else Wire.encode(reply)
         }.asTask()

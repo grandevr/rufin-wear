@@ -7,6 +7,7 @@ import dev.rufinwear.protocol.Reply
 import dev.rufinwear.protocol.Row
 import dev.rufinwear.protocol.Wire
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -133,7 +134,10 @@ class Saved(context: Context, /** Reads what there is; without it, that is read 
     fun coverFile(art: String) = File(folder, "covers/${code(art)}")
     private fun lyricsFile(uri: String) = File(folder, "lyrics/${code(uri)}")
 
-    fun cover(art: String): ByteArray? = coverFile(art).takeIf { it.exists() }?.readBytes()
+    fun cover(art: String): ByteArray? = coverFile(art).takeIf { it.exists() }?.let { file ->
+        // It may be taken off the watch at this very moment.
+        try { file.readBytes() } catch (_: IOException) { null }
+    }
     fun hasCover(art: String) = coverFile(art).exists()
     fun keepCover(art: String, image: ByteArray) = coverFile(art).apply { parentFile!!.mkdirs() }.writeBytes(image)
 

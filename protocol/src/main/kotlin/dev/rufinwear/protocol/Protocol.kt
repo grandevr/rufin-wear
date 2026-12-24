@@ -30,6 +30,9 @@ object Wire {
     /** A Data Layer message holds 100 KB; replies stay under this. */
     const val MAX_REPLY = 90_000
 
+    /** What a phone app says to a request it doesn't know. Those from before 0.8.2 say it in the same words. */
+    const val OUTDATED = "Update Rufin Wear on the phone and on the watch"
+
     private val cbor = Cbor { ignoreUnknownKeys = true; encodeDefaults = false }
 
     /** The first version of the watch app that reads packed replies. */

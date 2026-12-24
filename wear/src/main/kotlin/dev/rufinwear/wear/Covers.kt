@@ -7,9 +7,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import dev.rufinwear.protocol.Problem
 import dev.rufinwear.protocol.Reply
 import dev.rufinwear.protocol.Request
+import dev.rufinwear.protocol.Wire
 import dev.rufinwear.wear.ui.seed
 import java.io.File
 import java.io.IOException
@@ -117,7 +117,8 @@ class Covers(private val link: PhoneLink, private val saved: Saved, private val 
             if (few.size == 1) return done(few.single(), (link.get(Request.Art(few.single().key, size)) as Reply.Image).bytes)
             val reply = link.ask(Request.Arts(few.map { it.key }, size))
             if (reply !is Reply.Images) {
-                if (reply is Reply.Failed && reply.problem != Problem.Failed) throw TroubleException(Trouble.Rufin(reply.problem, reply.message))
+                // Any other failure is about these covers, and not about asking for several.
+                if (reply is Reply.Failed && reply.message != Wire.OUTDATED) throw TroubleException(Trouble.Rufin(reply.problem, reply.message))
                 together = false
                 return few.forEach { it.asked = false }
             }

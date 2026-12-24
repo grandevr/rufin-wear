@@ -59,17 +59,18 @@ import org.robolectric.annotation.GraphicsMode
 
 /** A player that only remembers what it was told. */
 class SilentPlayer : WatchPlayer {
-    override val playback = MutableStateFlow<Playback?>(null)
+    override val playback = MutableStateFlow<Playing?>(null)
     val commands = CopyOnWriteArrayList<Command>()
     var songs = emptyList<SavedSong>()
     override fun play(songs: List<SavedSong>, start: Int, shuffle: Boolean) {
         this.songs = songs
-        playback.value = Playback(Status.Playing, songs[start].title, songs[start].artist, uri = songs[start].uri, art = songs[start].art, durationMs = 200_000, positionMs = 61_000,
-            volume = 0.4f, shuffle = shuffle, canSeek = true, queuePosition = start, queueTotal = songs.size, queueRevision = -1)
+        tell(Playback(Status.Playing, songs[start].title, songs[start].artist, uri = songs[start].uri, art = songs[start].art, durationMs = 200_000, positionMs = 61_000,
+            volume = 0.4f, shuffle = shuffle, canSeek = true, queuePosition = start, queueTotal = songs.size, queueRevision = -1))
     }
+    fun tell(what: Playback) { playback.value = Playing(what, android.os.SystemClock.elapsedRealtime()) }
     override fun command(command: Command) { commands += command }
-    override fun pause() { playback.value = playback.value?.copy(status = Status.Paused) }
-    override fun queue() = Reply.QueueRows(songs.mapIndexed { index, song -> Row("q$index", song.title, song.artist, song.art, uri = song.uri) }, 0, playback.value?.queuePosition, songs.size)
+    override fun pause() { playback.value?.let { tell(it.playback.copy(status = Status.Paused)) } }
+    override fun queue() = Reply.QueueRows(songs.mapIndexed { index, song -> Row("q$index", song.title, song.artist, song.art, uri = song.uri) }, 0, playback.value?.playback?.queuePosition, songs.size)
 }
 
 /** For tests of what has nothing to do with the watch's own music. */
@@ -249,6 +250,29 @@ class SavedTest {
         assertEquals("what is here is not asked for again", listOf("four"), phone.asked.drop(before).filterIsInstance<Request.SongPart>().map { it.uri }.distinct())
     }
 
+    @Test fun `a playlist that is gone doesn't keep the rest from being saved`() = runBlocking {
+        val gone = Row("p9", "Gone", "", null, Node.Playlist(9), Playable.Page(Node.Playlist(9)))
+        val phone = object : Phone() {
+            override suspend fun ask(request: Request) = if ((request as? Request.Browse)?.node == Node.Playlist(9)) Reply.Failed(Problem.Failed, "No such playlist") else super.ask(request)
+        }
+        saved.add(album); saved.add(gone)
+        val saver = saver(phone)
+        assertEquals("the playlist is tried again later", Saver.Outcome.Later, saver.run())
+        checkSongs("one", "two", "three")
+        assertEquals("No such playlist", (saver.progress.value!!.trouble as Trouble.Rufin).message)
+        saved.remove(gone)
+        assertEquals(Saver.Outcome.Done, saver.run())
+    }
+
+    @Test fun `a song that starts over at the same place is news, and one that only went on is not`() {
+        val told = Playing(Playback(Status.Playing, "One", positionMs = 0, durationMs = 180_000), 1_000)
+        assertTrue(told.tells(told.playback.copy(positionMs = 60_000), 61_000))
+        assertFalse("repeated", told.tells(told.playback, 181_000))
+        assertFalse("another song", told.tells(told.playback.copy(title = "Two"), 1_000))
+        val paused = told.copy(playback = told.playback.copy(status = Status.Paused, positionMs = 5_000))
+        assertTrue(paused.tells(paused.playback, 99_000))
+    }
+
     // On the screen.
 
     private val player = SilentPlayer()
@@ -309,6 +333,6 @@ class SavedTest {
         await("Song one")
         ui.runOnUiThread { model.play(Playable.Track("p")) }
         await("Phone song")
-        assertEquals(Status.Paused, player.playback.value!!.status)
+        assertEquals(Status.Paused, player.playback.value!!.playback.status)
     }
 }
