@@ -44,13 +44,14 @@ On the player, swipe to get around:
 | Down | The playback menu: volume, shuffle and more |
 
 - Swipe up, right and down can be changed in **Settings**. Swiping left always opens the library.
+- The volume button opens a bar along the edge. Drag or tap it, or turn the crown.
+- In **Settings** you can choose which buttons the player shows. Lyrics and queue start off, as a swipe opens them.
 - Swipe down to leave the queue, or up to leave the playback menu, once you reach the end of the list.
 - To close the app, press your watch's back button. To return from the library or the lyrics, swipe the other way.
 - Drag along the ring around the play button to move through the song. A lighter arc shows where you'll land.
 - The ring spins while a song is loading.
 - Tap a line of the lyrics to jump to it.
 - Hold the next or previous button to skip 20 seconds. You can change the length in **Settings**, and the playback menu uses the same one.
-- **Hide swipe icons** in **Settings** removes the buttons you can already reach with a swipe.
 - Hold a song, album or playlist to play it next, add it to the queue, or play it on another device.
 - Hold an album or playlist and choose **Pin to tile** to put it on the **Rufin favorites** tile. It holds four.
 - Tap the devices button to choose what you control.

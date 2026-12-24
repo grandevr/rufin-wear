@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,6 +56,7 @@ import dev.rufinwear.protocol.Output
 import dev.rufinwear.protocol.Peer
 import dev.rufinwear.protocol.Repeat
 import dev.rufinwear.wear.Remote
+import dev.rufinwear.wear.Button
 import dev.rufinwear.wear.RemoteModel
 import dev.rufinwear.wear.Settings
 import dev.rufinwear.wear.Swipe
@@ -122,7 +122,7 @@ private fun Note(text: String) = Text(text, Modifier.fillMaxWidth(), style = Mat
 
 /** Everything the player has no room for. */
 @Composable
-fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: () -> Unit, settings: () -> Unit, close: () -> Unit) {
+fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: () -> Unit, devices: () -> Unit, settings: () -> Unit, close: () -> Unit) {
     val playback = remote.playback
     val peer = remote.peer
     ListScreen { spec ->
@@ -143,6 +143,7 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: ()
             }
             item { ListRow("Continue on phone", { model.continueHere(peer.id) }, spec, "Pauses ${peer.name}") { Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(24.dp)) } }
             item { ListRow("Lyrics", lyrics, spec) { Icon(Icons.Rounded.Lyrics, null, Modifier.size(24.dp)) } }
+            item { ListRow("Devices", devices, spec) { Icon(Icons.Rounded.Devices, null, Modifier.size(24.dp)) } }
             // Rufin Connect tells what a device plays, not its volume, order or queue.
             item { Note("${peer.name} doesn't report its volume. It starts low when you change it here.") }
             item { ListRow("Settings", settings, spec) { Icon(Icons.Rounded.Settings, null, Modifier.size(24.dp)) } }
@@ -171,6 +172,7 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: ()
         item { ListRow("Lyrics", lyrics, spec) { Icon(Icons.Rounded.Lyrics, null, Modifier.size(24.dp)) } }
         item { ListRow("Queue", queue, spec, if (playback.queueTotal == 0) "" else "${(playback.queuePosition ?: 0) + 1} of ${playback.queueTotal}") { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(24.dp)) } }
         item { ListRow("Auto DJ", { model.autoDj(!playback.autoDj) }, spec, if (playback.autoDj) "On" else "Off", selected = playback.autoDj) { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(24.dp)) } }
+        item { ListRow("Devices", devices, spec) { Icon(Icons.Rounded.Devices, null, Modifier.size(24.dp)) } }
         item {
             ListRow("Sleep timer", { model.sleep(if (playback.sleeping) 0 else 30) }, spec, if (playback.sleeping) "On · tap to turn off" else "Pause in 30 minutes",
                 selected = playback.sleeping) { Icon(Icons.Rounded.Bedtime, null, Modifier.size(24.dp)) }
@@ -187,11 +189,14 @@ fun SettingsScreen(settings: Settings) = ListScreen { spec ->
     item { SwipeRow("Swipe right", settings.swipeRight, spec) { settings.swipeRight = it } }
     item { SwipeRow("Swipe down", settings.swipeDown, spec) { settings.swipeDown = it } }
     item { Note("Tap one to change it. Swiping left always opens the library.") }
-    item {
-        ListRow("Hide swipe icons", { settings.hideIcons = !settings.hideIcons }, spec, if (settings.hideIcons) "On" else "Off", selected = settings.hideIcons) {
-            Icon(Icons.Rounded.VisibilityOff, null, Modifier.size(24.dp))
-        }
-    }
+    item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("Buttons on the player") } }
+    item { ButtonRow(settings, Button.Devices, "Devices", Icons.Rounded.Devices, spec) }
+    item { ButtonRow(settings, Button.Lyrics, "Lyrics", Icons.Rounded.Lyrics, spec) }
+    item { ButtonRow(settings, Button.Volume, "Volume", Icons.AutoMirrored.Rounded.VolumeUp, spec) }
+    item { ButtonRow(settings, Button.Queue, "Queue", Icons.AutoMirrored.Rounded.QueueMusic, spec) }
+    item { ButtonRow(settings, Button.Menu, "Playback menu", Icons.Rounded.MoreHoriz, spec) }
+    item { ButtonRow(settings, Button.Continue, "Continue on phone", Icons.Rounded.PhoneAndroid, spec) }
+    item { Note("What is off here is still in the playback menu.") }
     item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("While lyrics play") } }
     item {
         ListRow("Keep screen on", { settings.lyricsAwake = !settings.lyricsAwake }, spec, if (settings.lyricsAwake) "On" else "Off", selected = settings.lyricsAwake) {
@@ -208,6 +213,16 @@ fun SettingsScreen(settings: Settings) = ListScreen { spec ->
             Text("$seconds s", Modifier.widthIn(min = 52.dp), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
             FilledTonalIconButton({ more?.let { settings.skipSeconds = it } }, enabled = more != null) { Icon(Icons.Rounded.Add, "Longer") }
         }
+    }
+}
+
+@Composable
+private fun TransformingLazyColumnItemScope.ButtonRow(settings: Settings, button: Button, title: String, icon: ImageVector, spec: TransformationSpec) {
+    val shown = settings.shows(button)
+    // The menu's button can't be turned off while nothing else opens the menu.
+    val needed = button == Button.Menu && settings.menuNeeded
+    ListRow(title, { if (!needed) settings.show(button, !shown) }, spec, if (needed) "On · no swipe opens it" else if (shown) "On" else "Off", selected = shown) {
+        Icon(icon, null, Modifier.size(24.dp))
     }
 }
 

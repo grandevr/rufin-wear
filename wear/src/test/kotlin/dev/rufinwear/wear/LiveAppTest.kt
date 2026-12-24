@@ -109,6 +109,9 @@ class LiveAppTest(private val size: Int) {
 
     private fun show(link: PhoneLink, ambient: Boolean = false): RemoteModel {
         RuntimeEnvironment.setQualifiers("w${size}dp-h${size}dp-small-notlong-round-watch-xhdpi")
+        // These walks use the buttons that start off.
+        val settings = Settings(RuntimeEnvironment.getApplication())
+        for (button in listOf(Button.Lyrics, Button.Queue)) settings.show(button, true)
         val model = RemoteModel(link, Settings(RuntimeEnvironment.getApplication()), Pins(RuntimeEnvironment.getApplication()))
         scope.launch { model.follow(MutableStateFlow(ambient)) }
         ui.setContent { RemoteApp(model, ambient) }
@@ -262,7 +265,7 @@ class LiveAppTest(private val size: Int) {
             press("More"); await("Take over"); shot("more-desktop"); tapRow("Take over")
             phone.until("the phone took over") { it.castingTo == "Desktop" && it.title.startsWith("A Very Long") && it.status == Status.Playing }
             assertEquals(Status.Playing, desktop.now().status)
-            await("On Desktop"); await(hasContentDescription("Queue")); shot("player-taken")
+            await("· Desktop"); await(hasContentDescription("Queue")); shot("player-taken")
             val here = (runBlocking { phone.handle(Request.Outputs) } as Reply.Outputs).outputs.first { it.kind == "local" }
             runBlocking { phone.handle(Request.SetOutput(here)) }; phone.until("back on the phone") { it.castingTo == null }
             if (phone.now().status == Status.Playing) runBlocking { phone.handle(Request.Do(Command.PlayPause)) }
@@ -364,9 +367,9 @@ class LiveAppTest(private val size: Int) {
         swipe { swipeLeft() }; await(hasContentDescription("Pause"))
         swipe { swipeLeft() }; await("Library"); scrollTo("Settings"); shot("library-end"); tap("Settings"); await("Swipes on the player"); shot("settings")
         // Each tap moves on to the next choice: queue, lyrics, menu, devices.
-        tapRow("Swipe up"); tapRow("Hide swipe icons"); shot("settings-hidden"); scrollTo("20 s"); ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeUp() }; ui.waitForIdle(); press("Longer"); await("30 s"); shot("settings-end")
+        tapRow("Swipe up"); tapRow("Volume"); shot("settings-hidden"); scrollTo("20 s"); ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeUp() }; ui.waitForIdle(); press("Longer"); await("30 s"); shot("settings-end")
         back(); await("Radio"); swipe { swipeRight() }; await(hasContentDescription("Pause")); shot("player-hidden")
-        ui.onAllNodes(hasContentDescription("Lyrics")).assertCountEquals(0); ui.onAllNodes(hasContentDescription("More")).assertCountEquals(0)
+        ui.onAllNodes(hasContentDescription("Set volume")).assertCountEquals(0); ui.onAllNodes(hasContentDescription("More")).assertCountEquals(1)
         ui.onAllNodes(hasContentDescription("Queue")).assertCountEquals(1)
         val from = phone.now().positionMs
         hold("Next"); phone.until("30 seconds on") { it.title == "Slow Tide" && it.positionMs - from in 28_000..38_000 }
