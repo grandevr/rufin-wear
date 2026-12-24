@@ -1,13 +1,8 @@
 ### Fixed
 
-- **Skipping on another device.** If Rufin doesn't tell where the song is at first, the watch now tries again before giving up.
-- **Saving music to your watch.** One playlist or song with a problem no longer holds up all the others.
-- **Listening on the watch.** The sleep timer goes off on time with the screen off, the progress starts over with a repeated song, and a queue of missing songs no longer retries for ever.
-- **The queue.** A song you tap right after changing the queue is the one that plays, and the list catches up after a gap in the connection.
-- **Covers** keep loading several at a time after one of them failed.
-- Two rare crashes, one in each app.
+- **Lyrics keep up with the song.** They could run up to a second or two behind when the connection between phone and watch was slow.
 
-If you come from 0.8.0, covers and lists also load faster, and both apps use less battery.
+If you come from 0.8.0, 0.8.2 also fixed saving music to the watch, listening on the watch, the queue and covers, and 0.8.1 made both apps faster and lighter on the battery.
 
 Update both apps: the phone app first, then let it update the watch.
 

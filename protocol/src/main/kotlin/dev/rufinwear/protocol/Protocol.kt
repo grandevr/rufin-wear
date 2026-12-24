@@ -300,7 +300,11 @@ enum class Problem {
 
 @Serializable
 sealed interface Reply {
-    @Serializable data class Current(val state: State) : Reply
+    /**
+     * [state] with its position as of the moment this was sent. [heldMs] is how long the phone kept the question, which
+     * tells the watch how long the messages took; older phones don't say. A [rough] position may trail by half a second.
+     */
+    @Serializable data class Current(val state: State, val heldMs: Long? = null, val rough: Boolean = false) : Reply
     @Serializable data class Page(val rows: List<Row>, val more: Boolean) : Reply
     @Serializable data class QueueRows(val rows: List<Row>, val first: Int, val current: Int?, val total: Int) : Reply
     @Serializable class Image(@ByteString val bytes: ByteArray) : Reply
