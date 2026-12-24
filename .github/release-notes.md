@@ -1,9 +1,8 @@
 ### Fixed
 
-- **The watch no longer gets stuck on an old song.** After a pause it could keep showing the same song as paused, whatever your phone really played, until the phone app restarted.
-- If the phone app misses something, the watch is right again within a few seconds.
+- **The player no longer keeps your watch's screen on.** Only the lyrics do, while you're looking at them.
 
-If you come from 0.8.0, later versions also brought lyrics that keep up with the song, fixes for saving and listening on the watch, and faster apps that use less battery.
+If you come from 0.8.3 or earlier, 0.8.4 also fixed the watch getting stuck on an old song.
 
 Update both apps: the phone app first, then let it update the watch.
 
