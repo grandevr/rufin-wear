@@ -51,13 +51,13 @@ data class Remote(
     /** What the player shows, for the phone and for a paired device alike. */
     val playback: Playback get() = peer?.let {
         Playback(if (it.playing) Status.Playing else if (it.hasSession) Status.Paused else Status.Stopped,
-            it.title, it.artist, art = it.art, volume = peerVolume[it.id])
+            title = it.title, artist = it.artist, art = it.art, volume = peerVolume[it.id])
     } ?: state?.playback ?: Playback()
 
     /** What plays, as far as its lyrics go; null when nothing does. */
     val song: Song? get() = playback.title.takeIf { it.isNotEmpty() }?.let { Song(target.takeIf { peer != null }, if (peer != null) peer?.uri else playback.uri, it) }
 
-    val sings get() = playback.status == Status.Playing
+    val sings get() = playback.status == Status.Playing && !playback.loading
 
     /** Where the lyrics are; null for a paired device whose place in the song isn't known. */
     fun lyricsPosition(now: Long): Long? = if (peer == null) position(now) else place?.takeIf { it.song == song }?.at(now)
@@ -71,7 +71,7 @@ data class Remote(
     }
 
     fun position(now: Long): Long = playback.run {
-        if (status != Status.Playing || durationMs <= 0) positionMs else (positionMs + now - at).coerceIn(0, durationMs)
+        if (status != Status.Playing || loading || durationMs <= 0) positionMs else (positionMs + now - at).coerceIn(0, durationMs)
     }
 }
 

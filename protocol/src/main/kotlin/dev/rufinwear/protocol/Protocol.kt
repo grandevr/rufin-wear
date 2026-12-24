@@ -156,6 +156,8 @@ data class Playback(
     val queueRevision: Long = 0,
     /** The receiver the phone casts to, by name. */
     val castingTo: String? = null,
+    /** On its way to playing: the song isn't heard yet, and its position stands still. */
+    val loading: Boolean = false,
 )
 
 /** Another device of the Rufin Connect profile and what it plays or last played. */

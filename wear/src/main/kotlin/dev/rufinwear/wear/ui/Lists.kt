@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -104,7 +105,7 @@ private val shelves: List<Triple<Node, String, ImageVector>> = listOf(
 )
 
 @Composable
-fun LibraryPage(open: (Node, String) -> Unit, search: (String) -> Unit) {
+fun LibraryPage(open: (Node, String) -> Unit, search: (String) -> Unit, settings: () -> Unit) {
     val ask = rememberTextInput("Search", search)
     ListScreen { spec ->
         item { ListHeader(Modifier.transformedHeight(this, spec)) { Text("Library") } }
@@ -112,6 +113,8 @@ fun LibraryPage(open: (Node, String) -> Unit, search: (String) -> Unit) {
         items(shelves, key = { it.second }) { (node, title, icon) ->
             ListRow(title, { open(node, title) }, spec) { Icon(icon, null, Modifier.size(24.dp)) }
         }
+        // Always here: the player's buttons can be hidden and its swipes changed.
+        item { ListRow("Settings", settings, spec) { Icon(Icons.Rounded.Settings, null, Modifier.size(24.dp)) } }
     }
 }
 
@@ -199,14 +202,14 @@ fun BrowseScreen(model: RemoteModel, shelf: Shelf, node: Node, title: String, st
             Text(if (query.isEmpty()) title else "“$query”", maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         } }
         if (pages.rows.isNotEmpty() && node.playsWhole) item {
-            Row(Modifier.fillMaxWidth().transformedHeight(this, spec), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
                 FilledIconButton({ play(Playable.Page(node, query)) }) { Icon(Icons.Rounded.PlayArrow, "Play") }
                 FilledTonalIconButton({ play(Playable.Page(node, query), shuffle = true) }) { Icon(Icons.Rounded.Shuffle, "Shuffle") }
                 FilledTonalIconButton({ play(Playable.Page(node, query), Mode.Append) }) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") }
             }
         }
         if (node == Node.Search || (node.filters && (pages.rows.size > FEW || query.isNotEmpty()))) item {
-            Row(Modifier.fillMaxWidth().transformedHeight(this, spec), Arrangement.Center) {
+            Row(Modifier.fillMaxWidth(), Arrangement.Center) {
                 CompactButton(filter, icon = { Icon(if (node == Node.Search) Icons.Rounded.Search else Icons.Rounded.FilterList, null) }) {
                     Text(if (node == Node.Search) "Search again" else "Filter")
                 }

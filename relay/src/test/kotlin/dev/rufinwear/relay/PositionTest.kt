@@ -12,6 +12,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Test
 
 /** What a real Rufin can't be made to do on demand. */
@@ -55,6 +57,12 @@ class PositionTest {
         relay.releaseIfIdle()
         assertEquals("a watch does", 1, releases)
         relay.close(); scope.cancel(); next.countDown(); server.stop(0)
+    }
+
+    @Test fun `a song on its way says so`() {
+        fun read(state: String) = playback(Json.parseToJsonElement("""{"state":"$state"}""").jsonObject)
+        for (state in listOf("resolving", "buffering", "loading")) assertTrue(state, read(state).loading)
+        for (state in listOf("playing", "paused", "stopped")) assertTrue(state, !read(state).loading)
     }
 
     @Test fun `a song that starts at zero, as the one before did, is at zero`() {

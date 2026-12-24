@@ -108,7 +108,7 @@ internal class StateTracker(private val client: RufinClient, private val host: H
     }
 
     /** The playback as it is now, when its position was true at [then]. */
-    private fun Playback.at(then: Long) = if (status != Status.Playing || live) this
+    private fun Playback.at(then: Long) = if (status != Status.Playing || loading || live) this
         else copy(positionMs = (positionMs + (now() - then)).let { if (durationMs > 0) it.coerceAtMost(durationMs) else it })
 
     private suspend fun follow() {

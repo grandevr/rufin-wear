@@ -7,14 +7,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Forward30
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -22,11 +26,9 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.automirrored.rounded.VolumeDown
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScope
 import androidx.wear.compose.material3.AlertDialog
 import androidx.wear.compose.material3.AlertDialogDefaults
 import androidx.wear.compose.material3.FilledTonalIconButton
@@ -48,6 +51,7 @@ import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.ListSubHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import dev.rufinwear.protocol.Output
 import dev.rufinwear.protocol.Peer
@@ -55,7 +59,7 @@ import dev.rufinwear.protocol.Repeat
 import dev.rufinwear.wear.Remote
 import dev.rufinwear.wear.RemoteModel
 import dev.rufinwear.wear.Settings
-import dev.rufinwear.wear.SwipeUp
+import dev.rufinwear.wear.Swipe
 import dev.rufinwear.wear.time
 import kotlinx.coroutines.CancellationException
 
@@ -125,7 +129,7 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: ()
         item { ListHeader(Modifier.transformedHeight(this, spec)) { Text(peer?.name ?: "Playback") } }
         // Buttons for the volume, for a watch without a crown.
         item {
-            Row(Modifier.fillMaxWidth().transformedHeight(this, spec), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
                 FilledTonalIconButton({ model.turnVolume(-0.1f) }) { Icon(Icons.AutoMirrored.Rounded.VolumeDown, "Quieter") }
                 Text(playback.volume?.let { "${Math.round(it * 100)}%" } ?: "–", style = MaterialTheme.typography.titleMedium)
                 FilledTonalIconButton({ model.turnVolume(0.1f) }) { Icon(Icons.AutoMirrored.Rounded.VolumeUp, "Louder") }
@@ -145,7 +149,7 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: ()
             return@ListScreen
         }
         item {
-            Row(Modifier.fillMaxWidth().transformedHeight(this, spec), Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
                 Toggle(playback.favorite, if (playback.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favorite", playback.uri != null && !playback.live) { model.favorite() }
                 Toggle(playback.shuffle, Icons.Rounded.Shuffle, "Shuffle") { model.shuffle(it) }
                 Toggle(playback.repeat != Repeat.Off, if (playback.repeat == Repeat.One) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat") {
@@ -157,10 +161,11 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: ()
             val position by produceState(remote.position(model.clock()), remote) {
                 while (true) { value = remote.position(model.clock()); kotlinx.coroutines.delay(500) }
             }
-            Row(Modifier.fillMaxWidth().transformedHeight(this, spec), Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
-                FilledTonalIconButton({ model.seekBy(-10_000) }) { Icon(Icons.Rounded.Replay10, "Back 10 seconds") }
+            val seconds = model.settings.skipSeconds
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+                FilledTonalIconButton({ model.seekBy(-seconds * 1_000L) }) { Icon(Icons.Rounded.FastRewind, "Back $seconds seconds") }
                 Text("${time(position)}\n${time(playback.durationMs)}", style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
-                FilledTonalIconButton({ model.seekBy(30_000) }) { Icon(Icons.Rounded.Forward30, "Forward 30 seconds") }
+                FilledTonalIconButton({ model.seekBy(seconds * 1_000L) }) { Icon(Icons.Rounded.FastForward, "Forward $seconds seconds") }
             }
         }
         item { ListRow("Lyrics", lyrics, spec) { Icon(Icons.Rounded.Lyrics, null, Modifier.size(24.dp)) } }
@@ -177,15 +182,15 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: ()
 @Composable
 fun SettingsScreen(settings: Settings) = ListScreen { spec ->
     item { ListHeader(Modifier.transformedHeight(this, spec)) { Text("Settings") } }
-    item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("Swipe up on the player") } }
+    item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("Swipes on the player") } }
+    item { SwipeRow("Swipe up", settings.swipeUp, spec) { settings.swipeUp = it } }
+    item { SwipeRow("Swipe left", settings.swipeLeft, spec) { settings.swipeLeft = it } }
+    item { SwipeRow("Swipe down", settings.swipeDown, spec) { settings.swipeDown = it } }
+    item { Note("Tap one to change it. Swiping right always opens the library.") }
     item {
-        ListRow("Playback menu", { settings.swipeUp = SwipeUp.Menu }, spec, selected = settings.swipeUp == SwipeUp.Menu) { Icon(Icons.Rounded.MoreHoriz, null, Modifier.size(24.dp)) }
-    }
-    item {
-        ListRow("Queue", { settings.swipeUp = SwipeUp.Queue }, spec, selected = settings.swipeUp == SwipeUp.Queue) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(24.dp)) }
-    }
-    item {
-        ListRow("Lyrics", { settings.swipeUp = SwipeUp.Lyrics }, spec, selected = settings.swipeUp == SwipeUp.Lyrics) { Icon(Icons.Rounded.Lyrics, null, Modifier.size(24.dp)) }
+        ListRow("Hide swipe icons", { settings.hideIcons = !settings.hideIcons }, spec, if (settings.hideIcons) "On" else "Off", selected = settings.hideIcons) {
+            Icon(Icons.Rounded.VisibilityOff, null, Modifier.size(24.dp))
+        }
     }
     item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("While lyrics play") } }
     item {
@@ -196,7 +201,7 @@ fun SettingsScreen(settings: Settings) = ListScreen { spec ->
     item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("Hold next or previous") } }
     item {
         val seconds = settings.skipSeconds
-        Row(Modifier.fillMaxWidth().transformedHeight(this, spec), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
             val less = Settings.SKIPS.lastOrNull { it < seconds }
             val more = Settings.SKIPS.firstOrNull { it > seconds }
             FilledTonalIconButton({ less?.let { settings.skipSeconds = it } }, enabled = less != null) { Icon(Icons.Rounded.Remove, "Shorter") }
@@ -204,6 +209,18 @@ fun SettingsScreen(settings: Settings) = ListScreen { spec ->
             FilledTonalIconButton({ more?.let { settings.skipSeconds = it } }, enabled = more != null) { Icon(Icons.Rounded.Add, "Longer") }
         }
     }
+}
+
+/** What one swipe opens; a tap moves on to the next choice. */
+@Composable
+private fun TransformingLazyColumnItemScope.SwipeRow(title: String, chosen: Swipe, spec: TransformationSpec, choose: (Swipe) -> Unit) {
+    val (name, icon) = when (chosen) {
+        Swipe.Queue -> "Queue" to Icons.AutoMirrored.Rounded.QueueMusic
+        Swipe.Lyrics -> "Lyrics" to Icons.Rounded.Lyrics
+        Swipe.Menu -> "Playback menu" to Icons.Rounded.MoreHoriz
+        Swipe.Devices -> "Devices" to Icons.Rounded.Devices
+    }
+    ListRow(title, { choose(Swipe.entries[(chosen.ordinal + 1) % Swipe.entries.size]) }, spec, name) { Icon(icon, null, Modifier.size(24.dp)) }
 }
 
 @Composable
