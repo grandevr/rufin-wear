@@ -5,6 +5,10 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.LocalActivity
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -55,7 +59,10 @@ import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.Wearable
 import dev.rufinwear.protocol.Wire
 import dev.rufinwear.relay.Approval
+import dev.rufinwear.relay.MusicKind
+import dev.rufinwear.relay.MusicSource
 import dev.rufinwear.relay.MusicTrouble
+import dev.rufinwear.relay.ShareAccess
 import dev.rufinwear.relay.NotSignedIn
 import dev.rufinwear.relay.Unreachable
 import kotlinx.coroutines.CancellationException
@@ -172,6 +179,13 @@ private fun Screen(app: App, openRufin: () -> Unit, open: (Intent) -> Unit) {
     var music by remember { mutableStateOf<Music>(Music.Unknown) }
     var signing by remember { mutableStateOf<SigningIn>(SigningIn.Idle) }
     val scope = rememberCoroutineScope()
+    val activity = LocalActivity.current
+    val allow = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        signing = if (allowed) SigningIn.Idle else SigningIn.Failed("Without this, your watch can't save the music on this phone.")
+        // Android doesn't ask any more, so only its settings are left.
+        if (!allowed && activity?.shouldShowRequestPermissionRationale(PhoneSongs.PERMISSION) == false) open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", app.packageName, null)))
+        scope.launch { music = findMusic(app) }
+    }
     val ready = setup is Setup.Ready
     LaunchedEffect(owner, ready) {
         if (ready) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { music = findMusic(app) }
@@ -185,16 +199,21 @@ private fun Screen(app: App, openRufin: () -> Unit, open: (Intent) -> Unit) {
         port.toIntOrNull()?.takeIf { it in 1..65535 }?.let { app.store.port = it; round++ }
     }, openRufin, app.installer.progress.collectAsState().value, app.installer::start,
         app.updates.version, update, music, signing, onSignIn = { address, user, password ->
-            val source = (music as? Music.SignedOut)?.id
-            if (source != null && signing != SigningIn.Working) {
+            val source = (music as? Music.SignedOut)?.source
+            if (source?.kind == MusicKind.Local) allow.launch(PhoneSongs.PERMISSION)
+            else if (source != null && signing != SigningIn.Working) {
                 signing = SigningIn.Working
                 scope.launch {
                     signing = try { app.music.signIn(source, address, user, password); music = findMusic(app); SigningIn.Idle } catch (failure: MusicTrouble) {
-                        SigningIn.Failed(failure.message.orEmpty().ifEmpty { "Nothing answers at that address. Check it, and that your phone can reach it." })
+                        SigningIn.Failed(failure.message.orEmpty().ifEmpty { if (source.kind == MusicKind.Plex) "Your Plex server doesn't answer. Check that your phone can reach it." else "Nothing answers at that address. Check it, and that your phone can reach it." })
+                    } catch (failure: Exception) {
+                        // Plex's sign-in comes from Rufin, which may be away.
+                        if (failure is CancellationException) throw failure
+                        SigningIn.Failed("Rufin doesn't answer. Try again.")
                     }
                 }
             }
-        }, onSignOut = { app.music.signOut(); scope.launch { music = findMusic(app) } }) {
+        }, onSignOut = { (music as? Music.SignedIn)?.let { app.music.signOut(it.source.id) }; scope.launch { music = findMusic(app) } }) {
         when (val now = update) {
             is Update.Available -> if (now.release.app != null) app.updates.load(now.release) else open(Intent(Intent.ACTION_VIEW, Uri.parse(Updates.PAGE)))
             is Update.Loaded -> open(app.updates.install(now))
@@ -250,8 +269,8 @@ sealed interface Music {
     /** Rufin isn't ready, or has no music yet. */
     data object Unknown : Music
     data class Unsupported(val source: String) : Music
-    data class SignedOut(val id: String, val source: String, val address: String, val user: String) : Music
-    data class SignedIn(val source: String, val user: String) : Music
+    data class SignedOut(val source: MusicSource) : Music
+    data class SignedIn(val source: MusicSource, val user: String) : Music
 }
 
 /** What the sign-in form is up to. */
@@ -263,12 +282,12 @@ sealed interface SigningIn {
 
 private suspend fun findMusic(app: App): Music = try {
     val source = app.music.source()
-    val signIn = app.store.musicSignIn
+    val signIn = app.store.musicSignIns.firstOrNull { it.source == source?.id }
     when {
         source == null -> Music.Unknown
-        !source.supported -> Music.Unsupported(source.name)
-        signIn?.source == source.id -> Music.SignedIn(source.name, signIn.user)
-        else -> Music.SignedOut(source.id, source.name, source.address, source.user)
+        source.kind == null -> Music.Unsupported(source.name)
+        if (source.kind == MusicKind.Local) app.songs.allowed else signIn != null -> Music.SignedIn(source, signIn?.user.orEmpty())
+        else -> Music.SignedOut(source)
     }
 } catch (failure: Exception) {
     if (failure is CancellationException) throw failure
@@ -277,28 +296,60 @@ private suspend fun findMusic(app: App): Music = try {
 
 @Composable
 private fun MusicStep(music: Music, signing: SigningIn, signIn: (address: String, user: String, password: String) -> Unit, signOut: () -> Unit) {
-    if (music == Music.Unknown) return
     val title = "Listen without your phone"
-    if (music is Music.Unsupported) return Step(title, "Saving songs to your watch works with Navidrome and other Subsonic servers. Rufin plays from “${music.source}” now, which isn't one.")
-    if (music is Music.SignedIn) return Step(title, "Your watch can save songs from “${music.source}”, signed in as ${music.user}. On the watch, hold an album, playlist or song and choose Save to watch.") {
-        TextButton(signOut) { Text("Sign out") }
+    when (music) {
+        Music.Unknown -> {}
+        is Music.Unsupported -> Step(title, "Songs from “${music.source}” can't be saved to your watch. Rufin gives other apps no way to get songs from its plugins or from your other devices.")
+        is Music.SignedIn -> {
+            val from = when {
+                music.source.kind == MusicKind.Local -> "the music on this phone"
+                music.user.isEmpty() -> "songs from “${music.source.name}”"
+                else -> "songs from “${music.source.name}”, signed in as ${music.user}"
+            }
+            Step(title, "Your watch can save $from. On the watch, hold an album, playlist or song and choose Save to watch.") {
+                if (music.source.kind != MusicKind.Local) TextButton(signOut) { Text(if (music.user.isEmpty()) "Turn off" else "Sign out") }
+            }
+        }
+        is Music.SignedOut -> MusicForm(title, music.source, signing, signIn)
     }
-    val found = music as Music.SignedOut
-    var opened by rememberSaveable { mutableStateOf(false) }
-    var address by rememberSaveable(found.address) { mutableStateOf(found.address) }
-    var user by rememberSaveable(found.user) { mutableStateOf(found.user) }
+}
+
+/** Asks for no more than the source needs: some want a sign-in, and some only a yes. */
+@Composable
+private fun MusicForm(title: String, source: MusicSource, signing: SigningIn, signIn: (address: String, user: String, password: String) -> Unit) {
+    var opened by rememberSaveable(source.id) { mutableStateOf(false) }
+    var address by rememberSaveable(source.id, source.address) { mutableStateOf(source.address) }
+    var user by rememberSaveable(source.id, source.user) { mutableStateOf(source.user) }
     // Not saveable: it would be written to disk.
-    val password = remember { TextFieldState() }
-    Step(title, "Save songs to your watch and play them there through your headphones. For that, sign in to “${found.source}” once.") {
+    val password = remember(source.id) { TextFieldState() }
+    val working = signing == SigningIn.Working
+    val share = source.kind == MusicKind.Webdav || source.kind == MusicKind.Smb
+    val open = share && source.access.way == ShareAccess.ANONYMOUS
+    val token = share && source.access.way == ShareAccess.BEARER
+    val (needed, button) = when {
+        source.kind == MusicKind.Local -> "For that, let this app read the music on this phone." to "Allow access"
+        source.kind == MusicKind.Plex -> "Rufin passes its Plex sign-in on, so there is nothing to type. As with downloads in Rufin, Plex allows this only with Plex Pass." to "Turn on"
+        open -> "“${source.name}” needs no password, so there is nothing to type." to "Turn on"
+        share -> "For that, enter the ${if (token) "access token" else "password"} of “${source.name}” once." to null
+        else -> "For that, sign in to “${source.name}” once." to null
+    }
+    Step(title, "Save songs to your watch and play them there through your headphones. $needed") {
+        @Composable fun Failure() { if (signing is SigningIn.Failed) Text(signing.reason, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        if (button != null) {
+            Failure()
+            Button({ signIn(source.address, source.user, "") }, enabled = !working) { Text(if (working) "Turning on…" else button) }
+            return@Step
+        }
         if (!opened) { Button({ opened = true }) { Text("Set up") }; return@Step }
-        val working = signing == SigningIn.Working
-        OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), enabled = !working, label = { Text("Server address") }, singleLine = true,
+        OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), enabled = !working, label = { Text(if (share) "Share address" else "Server address") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-        OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), enabled = !working, label = { Text("Username") }, singleLine = true)
-        OutlinedSecureTextField(password, Modifier.fillMaxWidth(), enabled = !working, label = { Text("Password") },
-            supportingText = { Text("The password itself isn't stored.") })
-        if (signing is SigningIn.Failed) Text(signing.reason, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-        Button({ signIn(address, user, password.text.toString()) }, enabled = !working && address.isNotBlank() && user.isNotBlank() && password.text.isNotEmpty()) { Text(if (working) "Signing in…" else "Sign in") }
+        if (!token) OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), enabled = !working, label = { Text("Username") }, singleLine = true)
+        OutlinedSecureTextField(password, Modifier.fillMaxWidth(), enabled = !working, label = { Text(if (token) "Access token" else "Password") },
+            supportingText = { Text(if (share) "It's kept on this phone, because the share asks for it every time." else "The password itself isn't stored.") })
+        Failure()
+        // Jellyfin and Emby have users without a password.
+        val typed = password.text.isNotEmpty() || source.kind == MusicKind.Jellyfin || source.kind == MusicKind.Emby
+        Button({ signIn(address, user, password.text.toString()) }, enabled = !working && address.isNotBlank() && (user.isNotBlank() || token) && typed) { Text(if (working) "Signing in…" else "Sign in") }
     }
 }
 
