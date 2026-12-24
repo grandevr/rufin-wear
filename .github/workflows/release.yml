@@ -1,0 +1,92 @@
+# Publishes a release once gradle.properties on main names a version that has none yet, with the text of
+# .github/release-notes.md. It runs only for main, never for pull requests, because it can read the signing key.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency: release
+
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      new: ${{ steps.look.outputs.new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^rufinwear.versionName=//p' gradle.properties)
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::No version in gradle.properties"; exit 1; }
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -qxF "v$version" <<< "$published"; then
+            echo "Version $version is already published."
+          else
+            echo "new=$version" >> "$GITHUB_OUTPUT"
+          fi
+
+  release:
+    needs: version
+    if: needs.version.outputs.new != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Is the signing key there?
+        env:
+          KEY: ${{ secrets.SIGNING_KEY }}
+          PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          [[ -n "$KEY" && -n "$PASSWORD" ]] || { echo "::error::Add the secrets SIGNING_KEY and SIGNING_PASSWORD under Settings, Secrets and variables, Actions. Then run this again."; exit 1; }
+      - name: Get the Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;37.0.0" > /dev/null
+      - name: Test
+        run: ./gradlew :relay:test :mobile:testDebugUnitTest :wear:testDebugUnitTest --console=plain
+      - name: Build
+        env:
+          KEY: ${{ secrets.SIGNING_KEY }}
+          PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          umask 077
+          base64 --decode <<< "$KEY" > "$RUNNER_TEMP/release.keystore"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=rufin-wear\nkeyPassword=%s\n' "$RUNNER_TEMP/release.keystore" "$PASSWORD" "$PASSWORD" > keystore.properties
+          trap 'rm -f keystore.properties "$RUNNER_TEMP/release.keystore"' EXIT
+          ./gradlew --no-daemon :mobile:assembleRelease :wear:assembleRelease --console=plain
+      # Installed apps only take an update with this signature, and only look for these file names.
+      - name: Check the apps
+        env:
+          SIGNER: 04f599ee046a55aef1185b129af34f56228529823a34ad25e032d31e7d03432e
+        run: |
+          mkdir release
+          cp mobile/build/outputs/apk/release/mobile-release.apk release/rufin-wear-phone.apk
+          cp wear/build/outputs/apk/release/wear-release.apk release/rufin-wear-watch.apk
+          for app in release/*.apk; do
+            "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$app" | grep -q "SHA-256 digest: $SIGNER" || { echo "::error::$app is not signed with the release key"; exit 1; }
+          done
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$VERSION" release/*.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Rufin Wear $VERSION" --notes-file .github/release-notes.md

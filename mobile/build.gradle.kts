@@ -1,6 +1,9 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 fun setting(name: String) = providers.gradleProperty("rufinwear.$name").get()
@@ -17,9 +20,13 @@ android {
         // What phones have; Conscrypt brings a library for each.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
-    signingConfigs.getByName("debug") {
-        storeFile = rootProject.file("signing/debug.keystore"); storePassword = "android"
-        keyAlias = "androiddebugkey"; keyPassword = "android"
+    // The published apps' key, which is not in the repository. Without it a build is signed with this computer's debug key.
+    val published = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { file ->
+        val key = Properties().apply { file.inputStream().use(::load) }
+        signingConfigs.create("published") {
+            storeFile = rootProject.file(key.getProperty("storeFile")); storePassword = key.getProperty("storePassword")
+            keyAlias = key.getProperty("keyAlias"); keyPassword = key.getProperty("keyPassword")
+        }
     }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -28,7 +35,7 @@ android {
     buildTypes.getByName("release") {
         isMinifyEnabled = true
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep.pro")
-        signingConfig = signingConfigs.getByName("debug")
+        signingConfig = published ?: signingConfigs.getByName("debug")
     }
 }
 
@@ -57,6 +64,7 @@ dependencies {
     implementation(libs.conscrypt)
     implementation(project(":relay"))
     implementation(libs.serialization.json)
+    implementation(libs.okhttp)
     implementation(libs.coroutines.android)
     implementation(libs.coroutines.play)
     implementation(libs.play.wearable)

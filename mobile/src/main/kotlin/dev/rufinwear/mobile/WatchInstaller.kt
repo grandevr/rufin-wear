@@ -64,7 +64,7 @@ interface Adb {
 
 /** Installs the watch app this app carries, over the watch's wireless debugging. */
 class WatchInstaller(private val context: Context, private val scope: CoroutineScope, private val adb: Adb = OverWifi(context, scope),
-    private val app: () -> ByteArray = { context.assets.open("watch.apk").use { it.readBytes() } }) {
+    private val installed: () -> Unit = {}, private val app: () -> ByteArray = { context.assets.open("watch.apk").use { it.readBytes() } }) {
     private val state = MutableStateFlow<Install>(Install.Idle)
     val progress: StateFlow<Install> = state.asStateFlow()
 
@@ -100,6 +100,7 @@ class WatchInstaller(private val context: Context, private val scope: CoroutineS
             if ("watch" !in adb.kind(watch)) fail("${watch.host} isn't a watch. Type the address your watch shows.")
             state.value = Install.Working("Installing…")
             adb.install(watch, app())
+            installed()
             return Install.Done
         }
     }
