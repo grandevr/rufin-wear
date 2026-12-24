@@ -85,6 +85,12 @@ fun Cover(model: RemoteModel, key: String?, fallback: ImageVector, round: Boolea
     }
 }
 
+@Composable
+fun rowColors(selected: Boolean) = if (selected) ButtonDefaults.buttonColors(
+    containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    secondaryContentColor = MaterialTheme.colorScheme.onPrimaryContainer, iconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+) else ButtonDefaults.filledTonalButtonColors()
+
 /** A row of any list: a cover or an icon, a title, and what goes with it. */
 @Composable
 fun TransformingLazyColumnItemScope.ListRow(
@@ -101,10 +107,7 @@ fun TransformingLazyColumnItemScope.ListRow(
     onClick = onClick, onLongClick = onLongClick, onLongClickLabel = longClickLabel, enabled = enabled,
     modifier = Modifier.fillMaxWidth().transformedHeight(this, spec),
     transformation = SurfaceTransformation(spec),
-    colors = if (selected) ButtonDefaults.buttonColors(
-        containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        secondaryContentColor = MaterialTheme.colorScheme.onPrimaryContainer, iconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-    ) else ButtonDefaults.filledTonalButtonColors(),
+    colors = rowColors(selected),
     icon = { icon() },
     secondaryLabel = subtitle.takeIf { it.isNotEmpty() }?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
     label = { Text(title, maxLines = if (subtitle.isEmpty()) 2 else 1, overflow = TextOverflow.Ellipsis) },

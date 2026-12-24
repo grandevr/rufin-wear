@@ -3,6 +3,7 @@ package dev.rufinwear.wear
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
@@ -277,7 +278,7 @@ class SavedTest {
         ui.onAllNodes(hasText("Night Drive")).onLast().performTouchInput { longClick() }; ui.waitForIdle()
         scrollTo("Save to watch"); shot("options"); tap("Save to watch")
         ui.waitUntil(10_000) { saved.contents.value.run { songs.size == 3 && !busy } }
-        tap("Night Drive"); await("On this watch"); shot("album"); tap("On this watch")
+        tap("Night Drive"); await("Song one"); shot("album"); ui.onAllNodes(hasContentDescription("On this watch")).onLast().performClick()
         await("Check for changes".also { scrollTo("Check for changes") }); scrollTo("Night Drive"); shot("list")
         phone.away = true
         scrollTo("Song two"); tap("Song two")
@@ -290,6 +291,9 @@ class SavedTest {
         assertEquals(0.5f, (player.commands[2] as Command.Volume).value, 0.001f)
         runBlocking { assertEquals("Words of two", model.lyrics(model.now.value.song!!).lines.single().text); model.readQueue() }
         assertEquals(1, model.queued!!.rows.current)
+        val key = model.queued!!.rows.rows[2].key
+        ui.runOnUiThread { model.moveInQueue(key, -2) }; ui.waitForIdle()
+        assertEquals(Command.QueueMove(2, "three", 0), player.commands.last())
         assertTrue(phone.asked.none { it is Request.Do || it is Request.Queue })
         // Past the time a lost phone is forgiven, the player still stands.
         Thread.sleep(6_000); await("Song two")

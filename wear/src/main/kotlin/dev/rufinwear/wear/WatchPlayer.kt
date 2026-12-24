@@ -117,6 +117,14 @@ class SessionPlayer(private val context: Context, private val saved: Saved) : Wa
             is Command.Shuffle -> player.shuffleModeEnabled = command.on
             is Command.SetRepeat -> player.repeatMode = when (command.mode) { Repeat.Off -> Player.REPEAT_MODE_OFF; Repeat.All -> Player.REPEAT_MODE_ALL; Repeat.One -> Player.REPEAT_MODE_ONE }
             is Command.Jump -> { order(player).getOrNull(command.position)?.let { player.seekToDefaultPosition(it) }; player.play() }
+            // Only while the song is still where the screen showed it.
+            is Command.QueueRemove -> order(player).getOrNull(command.position)?.takeIf { player.getMediaItemAt(it).mediaId == command.uri }?.let(player::removeMediaItem)
+            is Command.QueueMove -> {
+                if (order(player).getOrNull(command.position)?.let { player.getMediaItemAt(it).mediaId } != command.uri) return@with
+                settle(player)
+                val to = command.before ?: player.mediaItemCount
+                player.moveMediaItem(command.position, if (to > command.position) to - 1 else to)
+            }
             is Command.Sleep -> {
                 sleep?.cancel()
                 sleep = if (command.minutes <= 0) null else scope.launch { delay(command.minutes * 60_000L); sleep = null; controller?.pause(); controller?.let(::tell) }
@@ -133,6 +141,18 @@ class SessionPlayer(private val context: Context, private val saved: Saved) : Wa
             val item = player.getMediaItemAt(index)
             Row("q$place", item.mediaMetadata.title?.toString().orEmpty(), item.mediaMetadata.artist?.toString().orEmpty(), item.art, uri = item.mediaId)
         }, 0, order.indexOf(player.currentMediaItemIndex).takeIf { it >= 0 }, order.size)
+    }
+
+    /** Makes the order that shuffling gave the plain one, since a song has no place of its own to be moved to in that. */
+    private fun settle(player: Player) {
+        if (!player.shuffleModeEnabled) return
+        val rest = (0 until player.mediaItemCount).toMutableList()
+        order(player).forEachIndexed { place, index ->
+            val from = place + rest.indexOf(index)
+            if (from != place) player.moveMediaItem(from, place)
+            rest.remove(index)
+        }
+        player.shuffleModeEnabled = false
     }
 
     private fun order(player: Player): List<Int> {

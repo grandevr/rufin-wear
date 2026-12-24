@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -132,9 +133,10 @@ internal fun Note(text: String) = Text(text, Modifier.fillMaxWidth(), style = Ma
 
 /** Everything the player has no room for. */
 @Composable
-fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: () -> Unit, devices: () -> Unit, settings: () -> Unit, close: () -> Unit) {
+fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: () -> Unit, devices: () -> Unit, settings: () -> Unit, addTo: (String) -> Unit, close: () -> Unit) {
     val playback = remote.playback
     val peer = remote.peer
+    val song = remote.song?.uri.takeIf { !playback.live }
     ListScreen { spec ->
         item { ListHeader(Modifier.transformedHeight(this, spec)) { Text(peer?.name ?: if (remote.onWatch) "This watch" else "Playback") } }
         // Buttons for the volume, for a watch without a crown.
@@ -152,6 +154,7 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: ()
                 }
             }
             item { ListRow("Continue on phone", { model.continueHere(peer.id) }, spec, "Pauses ${peer.name}") { Icon(Icons.Rounded.PhoneAndroid, null, Modifier.size(24.dp)) } }
+            item { ListRow("Add to playlist", { song?.let(addTo) }, spec, enabled = song != null) { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(24.dp)) } }
             item { ListRow("Lyrics", lyrics, spec) { Icon(Icons.Rounded.Lyrics, null, Modifier.size(24.dp)) } }
             item { ListRow("Devices", devices, spec) { Icon(Icons.Rounded.Devices, null, Modifier.size(24.dp)) } }
             // Rufin Connect tells what a device plays, not its volume, order or queue.
@@ -179,6 +182,7 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: ()
                 FilledTonalIconButton({ model.seekBy(seconds * 1_000L) }) { Icon(Icons.Rounded.FastForward, "Forward $seconds seconds") }
             }
         }
+        item { ListRow("Add to playlist", { song?.let(addTo) }, spec, enabled = song != null) { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(24.dp)) } }
         item { ListRow("Lyrics", lyrics, spec) { Icon(Icons.Rounded.Lyrics, null, Modifier.size(24.dp)) } }
         item { ListRow("Queue", queue, spec, if (playback.queueTotal == 0) "" else "${(playback.queuePosition ?: 0) + 1} of ${playback.queueTotal}") { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(24.dp)) } }
         if (!remote.onWatch) item { ListRow("Auto DJ", { model.autoDj(!playback.autoDj) }, spec, if (playback.autoDj) "On" else "Off", selected = playback.autoDj) { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(24.dp)) } }
