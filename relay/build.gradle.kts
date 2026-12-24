@@ -9,6 +9,7 @@ dependencies {
     api(libs.coroutines.core)
     implementation(libs.serialization.json)
     implementation(libs.okhttp)
+    implementation(libs.smbj)
     testImplementation(libs.junit)
 }
 tasks.test {

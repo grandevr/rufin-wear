@@ -194,7 +194,8 @@ class Saver(private val link: PhoneLink, private val saved: Saved, private val q
     /** Whether the song came over the watch's own Wi-Fi. */
     private suspend fun directly(song: SavedSong, quality: Quality, draft: File): Boolean {
         if (direct == false) return false
-        val url = URL((link.get(Request.SongLink(song.uri, quality)) as Reply.Link).url)
+        // Files on a share or on the phone have no address of their own.
+        val url = URL((link.get(Request.SongLink(song.uri, quality)) as Reply.Link).url.ifEmpty { return false })
         if (direct == null) direct = shortcut.open()
         if (direct == false) return false
         return try {
@@ -258,7 +259,8 @@ class Saver(private val link: PhoneLink, private val saved: Saved, private val q
         const val PAGE = 60
         /** Enough for the player's whole background. */
         const val COVER = 320
-        const val QUIET = 6
+        /** Minutes: the phone may first fetch a long song and make it smaller. It tells by itself when that fails. */
+        const val QUIET = 40
         const val GAPS = 4
         const val GAP = 2_000L
     }

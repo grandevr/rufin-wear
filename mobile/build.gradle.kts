@@ -65,6 +65,7 @@ dependencies {
     implementation(project(":relay"))
     implementation(libs.serialization.json)
     implementation(libs.okhttp)
+    implementation(libs.media3.transformer)
     implementation(libs.coroutines.android)
     implementation(libs.coroutines.play)
     implementation(libs.play.wearable)
