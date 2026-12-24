@@ -51,7 +51,7 @@ import dev.rufinwear.wear.Swipe
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** The player, the library to its left, and the screens that its swipes and buttons open. */
+/** The player, the library to its right, and the screens that its swipes and buttons open. */
 @Composable
 fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostController = rememberSwipeDismissableNavController()) {
     val remote by model.now.collectAsState()
@@ -61,7 +61,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
     val cover = rememberBackdrop(model, remote.playback.art, 120.dp, upcoming)
     val seed = remember { derivedStateOf { cover.value?.seed() } }
     val dimmed = rememberUpdatedState(ambient)
-    // The library, the player, and what a swipe to the left opens.
+    // What a swipe to the right opens, the player, and the library.
     val pager = rememberPagerState(PLAYER) { 3 }
     val scope = rememberCoroutineScope()
     // The screen pulled over the player, and the way it came.
@@ -115,7 +115,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
                                 up = { open(model.settings.swipeUp, false) },
                                 down = { open(model.settings.swipeDown, true) },
                                 library = { scope.launch { pager.animateScrollToPage(LIBRARY) } },
-                            ), ::browse, { go(SETTINGS) }) { Target(model.settings.swipeLeft) {} }
+                            ), ::browse, { go(SETTINGS) }) { Target(model.settings.swipeRight) {} }
                         }
                         // It stays what it was while it slides away.
                         var last by remember { mutableStateOf(sheet ?: Swipe.Menu) }
@@ -148,7 +148,7 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
 
 @Composable
 private fun Home(model: RemoteModel, remote: Remote, cover: ImageBitmap?, seed: Color?, ambient: Boolean, pager: PagerState,
-    actions: PlayerActions, browse: (Node, String, String) -> Unit, settings: () -> Unit, left: @Composable () -> Unit) {
+    actions: PlayerActions, browse: (Node, String, String) -> Unit, settings: () -> Unit, side: @Composable () -> Unit) {
     // A gap in the connection is common and short; what was known stays up for a moment.
     val lost by produceState(remote.state == null, remote.trouble == null, remote.state == null) {
         value = remote.state == null
@@ -157,7 +157,7 @@ private fun Home(model: RemoteModel, remote: Remote, cover: ImageBitmap?, seed: 
     val trouble = remote.trouble
     if (lost) return RemoteTheme(seed) { ScreenScaffold { if (trouble == null) Busy() else TroubleMessage(trouble, model::openOnPhone) } }
     // A drag to the library and back moves the pager too, but never shows the page on the other side.
-    val seen by remember(pager) { derivedStateOf { pager.currentPage > PLAYER || pager.targetPage > PLAYER || (pager.currentPage == PLAYER && pager.currentPageOffsetFraction > 0f) } }
+    val seen by remember(pager) { derivedStateOf { pager.currentPage < PLAYER || pager.targetPage < PLAYER || (pager.currentPage == PLAYER && pager.currentPageOffsetFraction < 0f) } }
     HorizontalPagerScaffold(pager, pageIndicator = if (ambient) null else ({ androidx.wear.compose.material3.HorizontalPageIndicator(pager) })) {
         // The library is ready before the first swipe to it, which a watch would otherwise stutter or miss.
         HorizontalPager(pager, beyondViewportPageCount = 1) { page ->
@@ -167,7 +167,7 @@ private fun Home(model: RemoteModel, remote: Remote, cover: ImageBitmap?, seed: 
                         LIBRARY -> LibraryPage({ node, title -> browse(node, title, "") }, { browse(Node.Search, "Search", it) }, settings)
                         PLAYER -> ScreenScaffold { PlayerPage(model, remote, cover, ambient, actions) }
                         // Only once it comes into view: lyrics keep the screen on and a queue reads from the phone.
-                        else -> if (seen) left()
+                        else -> if (seen) side()
                     }
                 }
             }
@@ -188,7 +188,7 @@ private fun Notice(model: RemoteModel) {
     }
 }
 
-private const val LIBRARY = 0
+private const val LIBRARY = 2
 private const val PLAYER = 1
 private const val HOME = "home"
 private const val QUEUE = "queue"

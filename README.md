@@ -39,13 +39,13 @@ On the player, swipe to get around:
 | Swipe | Opens |
 | --- | --- |
 | Up | The queue |
-| Left | Lyrics |
-| Right | Your library, with Settings at the bottom |
+| Left | Your library, with Settings at the bottom |
+| Right | Lyrics |
 | Down | The playback menu: volume, shuffle and more |
 
-- Swipe up, left and down can be changed in **Settings**. Swiping right always opens the library.
+- Swipe up, right and down can be changed in **Settings**. Swiping left always opens the library.
 - Swipe down to leave the queue, or up to leave the playback menu, once you reach the end of the list.
-- To close the app, press your watch's back button, or swipe right again from the library.
+- To close the app, press your watch's back button. To return from the library or the lyrics, swipe the other way.
 - Drag along the ring around the play button to move through the song. A lighter arc shows where you'll land.
 - The ring spins while a song is loading.
 - Tap a line of the lyrics to jump to it.

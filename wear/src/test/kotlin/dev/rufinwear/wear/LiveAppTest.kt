@@ -140,7 +140,7 @@ class LiveAppTest(private val size: Int) {
     private fun press(label: String) { await(hasContentDescription(label)); ui.onAllNodes(hasContentDescription(label)).onFirst().performClick(); ui.waitForIdle() }
     private fun hold(label: String) { await(hasContentDescription(label)); ui.onAllNodes(hasContentDescription(label)).onFirst().performTouchInput { longClick() }; ui.waitForIdle() }
     private fun toLibrary() {
-        ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeRight() }; ui.waitForIdle()
+        ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeLeft() }; ui.waitForIdle()
         try { ui.onNodeWithText("Library").assertIsDisplayed() } catch (failure: AssertionError) { shot("failed"); throw failure }
     }
 
@@ -225,11 +225,11 @@ class LiveAppTest(private val size: Int) {
         toLibrary()
         val screen = ui.onAllNodes(isRoot()).onFirst()
         for ((album, title) in listOf("Rooms Without Doors" to "Hallway", "Harbour Lights" to "Slow Tide")) {
-            screen.performTouchInput { swipeLeft() }; ui.waitForIdle()
-            screen.performTouchInput { down(centerLeft) }
+            screen.performTouchInput { swipeRight() }; ui.waitForIdle()
+            screen.performTouchInput { down(centerRight) }
             for (step in 1..12) {
                 if (step == 6) { phone.start(album); await(title); Thread.sleep(300); ui.waitForIdle() }
-                screen.performTouchInput { moveTo(Offset(right * (step / 12f), centerY)) }
+                screen.performTouchInput { moveTo(Offset(right * (1 - step / 12f), centerY)) }
             }
             screen.performTouchInput { up() }; ui.waitForIdle()
             ui.onNodeWithText("Library").assertIsDisplayed()
@@ -360,12 +360,12 @@ class LiveAppTest(private val size: Int) {
         // The first finishes the scroll.
         up(); up(); await(hasContentDescription("Pause"))
         down(); await("Playback"); back(); await(hasContentDescription("Pause"))
-        swipe { swipeLeft() }; await("Line 1 of the slow tide"); shot("page-lyrics")
-        swipe { swipeRight() }; await(hasContentDescription("Pause"))
-        swipe { swipeRight() }; await("Library"); scrollTo("Settings"); shot("library-end"); tap("Settings"); await("Swipes on the player"); shot("settings")
+        swipe { swipeRight() }; await("Line 1 of the slow tide"); shot("page-lyrics")
+        swipe { swipeLeft() }; await(hasContentDescription("Pause"))
+        swipe { swipeLeft() }; await("Library"); scrollTo("Settings"); shot("library-end"); tap("Settings"); await("Swipes on the player"); shot("settings")
         // Each tap moves on to the next choice: queue, lyrics, menu, devices.
         tapRow("Swipe up"); tapRow("Hide swipe icons"); shot("settings-hidden"); scrollTo("20 s"); ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeUp() }; ui.waitForIdle(); press("Longer"); await("30 s"); shot("settings-end")
-        back(); await("Radio"); swipe { swipeLeft() }; await(hasContentDescription("Pause")); shot("player-hidden")
+        back(); await("Radio"); swipe { swipeRight() }; await(hasContentDescription("Pause")); shot("player-hidden")
         ui.onAllNodes(hasContentDescription("Lyrics")).assertCountEquals(0); ui.onAllNodes(hasContentDescription("More")).assertCountEquals(0)
         ui.onAllNodes(hasContentDescription("Queue")).assertCountEquals(1)
         val from = phone.now().positionMs

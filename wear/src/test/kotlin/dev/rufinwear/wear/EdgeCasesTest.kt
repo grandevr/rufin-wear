@@ -96,7 +96,7 @@ class EdgeCasesTest {
     }
     private fun scrollTo(text: String) { ui.onAllNodes(hasScrollAction()).onLast().performScrollToNode(hasText(text)); ui.waitForIdle() }
     private fun open(title: String) {
-        ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeRight() }; ui.waitForIdle()
+        ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeLeft() }; ui.waitForIdle()
         scrollTo(title); ui.onAllNodes(hasText(title)).onFirst().performClick(); ui.waitForIdle()
     }
     private fun back() { ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }; ui.waitForIdle() }
@@ -302,12 +302,13 @@ class EdgeCasesTest {
         val ways = listOf<Triple<String, String, androidx.compose.ui.test.TouchInjectionScope.() -> Unit>>(
             Triple("queue", "Queued first") { swipeUp(startY = bottom * 0.8f, endY = bottom * 0.2f) },
             Triple("menu", "Playback") { swipeDown(startY = bottom * 0.15f, endY = bottom * 0.8f) },
-            Triple("lyrics", "No lyrics found") { swipeLeft() })
+            Triple("lyrics", "No lyrics found") { swipeRight() })
         for ((name, shows, open) in ways) {
             swipe(open)
             if (name != "lyrics") await(shows) else Thread.sleep(500)
             ui.waitForIdle()
-            val seen = lit { ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeRight() } }
+            // Back the way it came for the lyrics, which are a page beside the player.
+            val seen = lit { ui.onAllNodes(isRoot()).onFirst().performTouchInput { if (name == "lyrics") swipeLeft() else swipeRight() } }
             println("$name lit: " + seen.map { (it * 1000).toInt() })
             assertTrue("$name went black: ${seen.map { (it * 1000).toInt() }}", seen.none { it < 0.02f })
             awaitPlayer()
@@ -324,12 +325,18 @@ class EdgeCasesTest {
 
     @Test fun `a swipe to the library and back asks for no lyrics`() {
         val phone = queuePhone(); show(phone)
-        swipe { swipeRight() }; await("Library")
-        swipe { swipeLeft() }; awaitPlayer()
+        swipe { swipeLeft() }; await("Library")
+        swipe { swipeRight() }; awaitPlayer()
         Thread.sleep(300)
         assertEquals(emptyList<Request>(), phone.asked.filterIsInstance<Request.Lyrics>())
-        swipe { swipeLeft() }
+        swipe { swipeRight() }
         ui.waitUntil(5_000) { Thread.sleep(20); ui.waitForIdle(); phone.asked.any { it is Request.Lyrics } }
+    }
+
+    @Test fun `what was chosen for a swipe to the left is now on the right`() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit().putString("swipe-left", "Devices").commit()
+        assertEquals(dev.rufinwear.wear.Swipe.Devices, Settings(app).swipeRight)
     }
 
     @Test fun `one stroke opens one screen`() {

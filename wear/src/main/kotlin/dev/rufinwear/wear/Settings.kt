@@ -8,7 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import kotlin.reflect.KProperty
 
-/** What a swipe on the player can open. A swipe to the right always opens the library, which leads to these settings. */
+/** What a swipe on the player can open. A swipe to the left always opens the library, which leads to these settings. */
 enum class Swipe { Queue, Lyrics, Menu, Devices }
 
 /** What the person chose on this watch. */
@@ -22,7 +22,8 @@ class Settings(context: Context) {
     }
 
     var swipeUp by Chosen("swipe-up", Swipe.Queue)
-    var swipeLeft by Chosen("swipe-left", Swipe.Lyrics)
+    /** Kept under the name of the side it was on up to 0.6.1, so what was chosen there is still chosen. */
+    var swipeRight by Chosen("swipe-left", Swipe.Lyrics)
     var swipeDown by Chosen("swipe-down", Swipe.Menu)
 
     private var hide by mutableStateOf(file.getBoolean(HIDE_ICONS, false))

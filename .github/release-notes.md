@@ -1,6 +1,6 @@
-### Fixed
+### Changed
 
-- The player no longer blinks black when you swipe back to it from the queue or the playback menu.
+- **The library is now to the right.** Swipe left from the player to open it, and swipe right for lyrics. Your own choice for that side is kept.
 
 ### Coming from 0.5.0 or earlier
 
