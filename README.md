@@ -50,7 +50,7 @@ You can save albums, playlists and songs to your watch and play them there throu
 
 ## Updates
 
-The phone app tells you when a new version is out. Update the phone app from there, open it again, and let it update the watch app. For that, turn on **Wireless debugging** on your watch again. You don't need to pair again.
+The phone app tells you when a new version is out. Update the phone app from there, open it again, and let it update the watch app. For that, turn on **Wireless debugging** on your watch again and keep the watch unlocked. You don't need to pair again.
 
 ## Tips
 

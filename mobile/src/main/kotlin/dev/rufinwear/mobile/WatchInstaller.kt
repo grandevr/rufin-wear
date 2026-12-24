@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +43,8 @@ sealed interface Install {
 
 /** What the installer can't find out by itself. */
 enum class Need {
+    /** Nothing to type: the watch doesn't answer, as one that is locked or asleep, and has to be woken. */
+    Watch,
     /** Where the watch is. */
     Address,
     /** The code for pairing. */
@@ -98,7 +101,8 @@ interface Nearby : AutoCloseable {
 /** Installs the watch app this app carries, over the watch's wireless debugging. */
 class WatchInstaller(private val context: Context, private val scope: CoroutineScope, private val adb: Adb = OverWifi(context, scope),
     private val look: () -> Nearby = { OnNetwork(context) },
-    private val installed: () -> Unit = {}, private val app: () -> ByteArray = { context.assets.open("watch.apk").use { it.readBytes() } }) {
+    private val installed: () -> Unit = {}, private val patience: Long = 40_000,
+    private val app: () -> ByteArray = { context.assets.open("watch.apk").use { it.readBytes() } }) {
     private val state = MutableStateFlow<Install>(Install.Idle)
     val progress: StateFlow<Install> = state.asStateFlow()
 
@@ -124,56 +128,88 @@ class WatchInstaller(private val context: Context, private val scope: CoroutineS
     private suspend fun run(code: String, address: String): Install {
         val typed = if (address.isBlank()) null else Address.of(address)
             ?: return Install.Asks(if (code.isEmpty()) Need.Address else Need.CodeAndAddress, "Type the address as the watch shows it, such as 192.168.1.20:37123.", fresh = false)
-        look().use { nearby ->
-            val watch = if (code.isEmpty()) typed ?: nearby.connectable() ?: return Install.Asks(Need.Address, NOT_FOUND, fresh = false)
-            else {
-                val pairing = typed ?: nearby.pairing() ?: return Install.Asks(Need.CodeAndAddress, NOT_PAIRING, fresh = false)
-                state.value = Install.Working("Pairing…")
-                try { adb.pair(pairing, code) } catch (failure: Exception) {
-                    if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
-                    Log.w("RufinWear", "Pairing failed", failure)
-                    return Install.Asks(if (typed == null) Need.Code else Need.CodeAndAddress, "Pairing didn't work. The watch shows a new code each time, so check that you have the latest one.")
-                }
-                state.value = Install.Working("Connecting…")
-                unpaired?.takeIf { it.host == pairing.host } ?: nearby.connectable(pairing.host) ?: return Install.Asks(Need.AddressOncePaired)
-            }
-            unpaired = null
-            state.value = Install.Working("Connecting…")
-            val kind = try { adb.kind(watch) } catch (_: NotPaired) {
-                unpaired = watch
-                return Install.Asks(Need.Code)
-            } catch (failure: IOException) {
-                Log.w("RufinWear", "The watch can't be reached", failure)
-                return Install.Asks(Need.Address, NOT_REACHED, fresh = false)
-            } catch (_: TimeoutCancellationException) { return Install.Asks(Need.Address, NOT_REACHED, fresh = false) }
-            if ("watch" !in kind) return Install.Asks(Need.Address, "${watch.host} isn't a watch. Type the address your watch shows.")
-            state.value = Install.Working("Installing…")
-            adb.install(watch, app())
-            // The app works without it.
-            try { adb.prepare(watch) } catch (failure: Exception) {
+        if (code.isEmpty()) return reach(typed)
+        val paired = look().use { nearby ->
+            val pairing = typed ?: nearby.pairing() ?: return Install.Asks(Need.CodeAndAddress, NOT_PAIRING, fresh = false)
+            state.value = Install.Working("Pairing…")
+            try { adb.pair(pairing, code) } catch (failure: Exception) {
                 if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
-                Log.w("RufinWear", "The watch app was not prepared", failure)
+                Log.w("RufinWear", "Pairing failed", failure)
+                return Install.Asks(if (typed == null) Need.Code else Need.CodeAndAddress, "Pairing didn't work. The watch shows a new code each time, so check that you have the latest one.")
             }
-            installed()
-            return Install.Done
+            state.value = Install.Working("Connecting…")
+            unpaired?.takeIf { it.host == pairing.host } ?: nearby.connectable(pairing.host) ?: return Install.Asks(Need.AddressOncePaired)
+        }
+        return reach(paired)
+    }
+
+    /**
+     * Installs on the watch at [typed], or on the one the network has. A watch that is locked or asleep may be slow to
+     * show up, to let this phone in or to answer at all, so this goes on trying for a while before it asks for anything.
+     */
+    private suspend fun reach(typed: Address?): Install {
+        unpaired = null
+        var refused = 0
+        val end = System.nanoTime() + patience * 1_000_000
+        while (true) {
+            val watch = typed ?: look().use { withTimeoutOrNull(ROUND) { it.connectable() } }
+            if (watch != null) try {
+                val kind = ask(watch)
+                if ("watch" !in kind) return Install.Asks(Need.Address, "${watch.host} isn't a watch. Type the address your watch shows.")
+                return install(watch)
+            } catch (failure: NotPaired) {
+                Log.w("RufinWear", "The watch turned this phone down", failure)
+                // Once may be a watch that was only just woken.
+                if (++refused > 1) {
+                    unpaired = watch
+                    return Install.Asks(Need.Code)
+                }
+            } catch (failure: Unanswered) { Log.w("RufinWear", "The watch can't be reached", failure) }
+            if (System.nanoTime() >= end) return if (typed == null) Install.Asks(Need.Watch) else Install.Asks(Need.Address, NOT_REACHED, fresh = false)
+            state.value = Install.Working(WAKE)
+            delay(PAUSE)
         }
     }
 
+    /** The kind of device at [watch]. */
+    private suspend fun ask(watch: Address): String = try { adb.kind(watch) }
+        catch (failure: NotPaired) { throw failure }
+        catch (failure: IOException) { throw Unanswered(failure) }
+        catch (failure: TimeoutCancellationException) { throw Unanswered(failure) }
+
+    private class Unanswered(cause: Throwable) : Exception(cause)
+
+    private suspend fun install(watch: Address): Install {
+        state.value = Install.Working("Installing…")
+        adb.install(watch, app())
+        // The app works without it.
+        try { adb.prepare(watch) } catch (failure: Exception) {
+            if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
+            Log.w("RufinWear", "The watch app was not prepared", failure)
+        }
+        installed()
+        return Install.Done
+    }
+
     private fun reason(failure: Throwable): String = when {
-        failure is TimeoutCancellationException -> "Your watch didn't answer. Keep its Wireless debugging screen open and try again."
+        failure is TimeoutCancellationException -> "Your watch didn't answer. Unlock it, keep its Wireless debugging screen open and try again."
         "UPDATE_INCOMPATIBLE" in failure.message.orEmpty() -> "Your watch has a Rufin Wear from another source. Uninstall it there first."
         "INSUFFICIENT_STORAGE" in failure.message.orEmpty() -> "Your watch is out of storage."
         failure.message.orEmpty().startsWith("Install failed") -> failure.message!!
-        failure is IOException -> "Couldn't reach your watch. Both need the same Wi-Fi, and the watch's Wireless debugging screen open."
+        failure is IOException -> "Lost the connection to your watch. Keep it unlocked with its Wireless debugging screen open, and try again."
         else -> failure.message ?: "It didn't work. Try again."
     }
 
     private companion object {
-        const val NOT_FOUND = "Couldn't find your watch. Check that Wireless debugging is on and that both are on the same Wi-Fi, then try again."
-        const val NOT_REACHED = "Couldn't reach your watch. Check that Wireless debugging is on and that both are on the same Wi-Fi, then try again."
+        const val NOT_REACHED = "Your watch doesn't answer there. Unlock it, and check the address: the port changes each time Wireless debugging is turned on."
+        const val PAUSE = 2_000L
+        const val WAKE = "Looking for your watch… Unlock it and keep its screen on."
         const val NOT_PAIRING = "Couldn't find your watch. Keep the code open on the watch and try again."
     }
 }
+
+/** How long one look on the network takes at most. */
+private const val ROUND = 12_000L
 
 private class OnNetwork(context: Context) : Nearby {
     private val search = KadbMdnsAndroid(context, MdnsConfig(setOf(MdnsServiceType.TLS_CONNECT, MdnsServiceType.TLS_PAIRING)))
@@ -187,7 +223,7 @@ private class OnNetwork(context: Context) : Nearby {
     private suspend fun find(pick: MdnsDiscoveryState.() -> List<Address>): Address? {
         started
         val own = runCatching { NetworkInterface.getNetworkInterfaces().asSequence().flatMap { it.inetAddresses.asSequence() }.map { it.hostAddress?.substringBefore('%') }.toSet() }.getOrDefault(emptySet())
-        return withTimeoutOrNull(12_000) { search.state.mapNotNull { it.pick().firstOrNull { a -> a.host !in own } }.first() }
+        return withTimeoutOrNull(ROUND) { search.state.mapNotNull { it.pick().firstOrNull { a -> a.host !in own } }.first() }
     }
 }
 
