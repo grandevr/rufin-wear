@@ -72,10 +72,13 @@ fun Sheet(visible: Boolean, fromTop: Boolean, close: () -> Unit, content: @Compo
         val swipe = rememberSwipeToDismissBoxState()
         // Seen before the box puts itself back, which it does before it says that it was swiped away.
         if (swipe.currentValue == SwipeToDismissValue.Dismissed) SideEffect { swiped = true }
-        BasicSwipeToDismissBox(onDismissed = { leave() }, state = swipe) { behind ->
-            if (!behind && !swiped) Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (swiped) 0f else 1f }.background(Color.Black).hierarchicalFocusGroup(true).nestedScroll(pull)
-                // A screen with nothing to scroll is pulled directly, and nothing here reaches the player.
-                .pointerInput(side) { detectVerticalDragGestures(onDragStart = { pull.begin() }) { _, by -> pull.drag(by) } }) { content() }
+        // The whole box goes: it paints black behind whatever it holds, which would cover the player for a moment.
+        Box(Modifier.graphicsLayer { alpha = if (swiped) 0f else 1f }) {
+            BasicSwipeToDismissBox(onDismissed = { leave() }, state = swipe) { behind ->
+                if (!behind && !swiped) Box(Modifier.fillMaxSize().background(Color.Black).hierarchicalFocusGroup(true).nestedScroll(pull)
+                    // A screen with nothing to scroll is pulled directly, and nothing here reaches the player.
+                    .pointerInput(side) { detectVerticalDragGestures(onDragStart = { pull.begin() }) { _, by -> pull.drag(by) } }) { content() }
+            }
         }
     }
 }

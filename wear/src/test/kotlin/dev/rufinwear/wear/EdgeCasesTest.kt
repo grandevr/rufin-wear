@@ -288,6 +288,32 @@ class EdgeCasesTest {
         awaitPlayer()
     }
 
+    /** The share of the screen that is anything but black, frame by frame after [gesture]. */
+    private fun lit(gesture: () -> Unit): List<Float> {
+        ui.mainClock.autoAdvance = false
+        gesture()
+        val seen = (1..60).map { ui.mainClock.advanceTimeBy(16); Thread.sleep(2); picture().let { p -> p.count { it != Color.BLACK }.toFloat() / p.size } }
+        ui.mainClock.autoAdvance = true; ui.waitForIdle()
+        return seen
+    }
+
+    @Test fun `swiping back from a swiped screen never shows a black one`() {
+        show(queuePhone())
+        val ways = listOf<Triple<String, String, androidx.compose.ui.test.TouchInjectionScope.() -> Unit>>(
+            Triple("queue", "Queued first") { swipeUp(startY = bottom * 0.8f, endY = bottom * 0.2f) },
+            Triple("menu", "Playback") { swipeDown(startY = bottom * 0.15f, endY = bottom * 0.8f) },
+            Triple("lyrics", "No lyrics found") { swipeLeft() })
+        for ((name, shows, open) in ways) {
+            swipe(open)
+            if (name != "lyrics") await(shows) else Thread.sleep(500)
+            ui.waitForIdle()
+            val seen = lit { ui.onAllNodes(isRoot()).onFirst().performTouchInput { swipeRight() } }
+            println("$name lit: " + seen.map { (it * 1000).toInt() })
+            assertTrue("$name went black: ${seen.map { (it * 1000).toInt() }}", seen.none { it < 0.02f })
+            awaitPlayer()
+        }
+    }
+
     @Test fun `a song picked in the queue shows the player, from the menu too`() {
         show(queuePhone())
         swipe { swipeDown(startY = bottom * 0.15f, endY = bottom * 0.8f) }; await("Playback")
