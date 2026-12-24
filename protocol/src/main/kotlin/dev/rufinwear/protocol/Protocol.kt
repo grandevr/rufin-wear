@@ -59,7 +59,19 @@ sealed interface Request {
 
     /** The lyrics of what plays on the paired device [peer], or on the phone without one. Answers [Reply.Lyrics]. */
     @Serializable data class Lyrics(val peer: String? = null) : Request
+
+    /** Where the music server has the song [uri], for a watch that can reach it itself. Answers [Reply.Link]. */
+    @Serializable data class SongLink(val uri: String, val quality: Quality) : Request
+
+    /** The song [uri] from the byte [offset] on, which the phone gets from the music server. Answers [Reply.Part]. */
+    @Serializable data class SongPart(val uri: String, val quality: Quality, val offset: Long) : Request
+
+    /** The lyrics of any song [uri] of the music server. Answers [Reply.Lyrics]. */
+    @Serializable data class SongLyrics(val uri: String) : Request
 }
+
+/** How the songs kept on the watch sound, against the room they take. */
+@Serializable enum class Quality(val kbps: Int?) { Small(96), Standard(160), Original(null) }
 
 @Serializable enum class Mode { Replace, Next, Append }
 @Serializable enum class Repeat { Off, All, One }
@@ -216,6 +228,15 @@ enum class Problem {
     NotInstalled,
     NoSource,
     Failed,
+
+    /** The phone app isn't signed in to the server that has this song. */
+    NoMusicServer,
+
+    /** The music server doesn't answer the phone. */
+    MusicServerAway,
+
+    /** The music server doesn't have this song, or won't hand it over. */
+    SongRefused,
 }
 
 @Serializable
@@ -226,6 +247,13 @@ sealed interface Reply {
     @Serializable class Image(@ByteString val bytes: ByteArray) : Reply
     @Serializable data class Outputs(val outputs: List<Output>) : Reply
     @Serializable data object Done : Reply
+    @Serializable data class Link(val url: String) : Reply
+
+    /**
+     * A piece of a song. An empty one that isn't the [last] means the server is still at it. Only pieces of one [copy] fit
+     * together: a server that converts a song never makes quite the same file twice.
+     */
+    @Serializable class Part(@ByteString val bytes: ByteArray, val last: Boolean, val copy: Long) : Reply
 
     /** [uri] is the track the lyrics belong to, and [credit] says who gave them. */
     @Serializable data class Lyrics(val state: LyricsState, val lines: List<LyricLine> = emptyList(), val uri: String? = null, val credit: String = "") : Reply

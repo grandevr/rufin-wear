@@ -82,6 +82,23 @@ class SetupScreenTest {
         update = Update.NotChecked; ui.onNodeWithText("Couldn't check for updates. Try again later.").performScrollTo().assertIsDisplayed()
     }
 
+    @Test fun `the music server is signed in to from the form that Rufin filled in`() {
+        var music by mutableStateOf<Music>(Music.SignedOut("id", "Home", "https://music.example", "ada"))
+        var signing by mutableStateOf<SigningIn>(SigningIn.Idle)
+        var typed: List<String>? = null
+        ui.setContent { MaterialTheme { SetupScreen(Setup.Ready("Pixel"), Watch.Ready("Pixel Watch"), "1717", {}, {}, music = music, signing = signing,
+            onSignIn = { address, user, password -> typed = listOf(address, user, password) }) } }
+        ui.onNodeWithText("Set up").performScrollTo().performClick()
+        ui.onNodeWithText("Sign in").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithText("Password").performScrollTo().performTextInput("secret")
+        ui.onNodeWithText("Sign in").performScrollTo().performClick()
+        assertEquals(listOf("https://music.example", "ada", "secret"), typed)
+        signing = SigningIn.Failed("Wrong username or password.")
+        ui.onNodeWithText("Wrong username or password.").performScrollTo().assertIsDisplayed(); shot("music-sign-in")
+        music = Music.SignedIn("Home", "ada"); signing = SigningIn.Idle
+        ui.onNodeWithText("Sign out").performScrollTo().assertIsDisplayed(); shot("music-signed-in")
+    }
+
     private fun shot(name: String) = File("build/screens").apply { mkdirs() }.resolve("$name.png").outputStream()
         .use { ui.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }
 }

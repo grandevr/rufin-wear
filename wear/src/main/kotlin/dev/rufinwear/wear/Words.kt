@@ -13,6 +13,9 @@ fun Trouble.told(): Told = when (this) {
         Problem.NotRunning -> Told("Rufin isn't reachable", "Open Rufin and check that its Controller is on.", true)
         Problem.NotInstalled -> Told("Rufin is missing", "Install Rufin on your phone.", true)
         Problem.NoSource -> Told("No music yet", "Add a music source in Rufin.", false)
+        Problem.NoMusicServer -> Told("Sign in on phone", "Open Rufin Wear on your phone and set up “Listen without your phone”.", true)
+        Problem.MusicServerAway -> Told("Music server away", "Your phone can't reach it right now.", false)
+        Problem.SongRefused -> Told("Song not available", "The music server didn't send it.", false)
         Problem.Failed -> Told("Rufin reported a problem", message.ifEmpty { "Try again." }, false)
     }
 }

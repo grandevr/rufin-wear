@@ -170,7 +170,7 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
                 }
             }
             // Where the song is, and on which device the sound is. Another device tells only the latter.
-            val where = peer?.name ?: playback.castingTo
+            val where = peer?.name ?: if (remote.onWatch) "Watch" else playback.castingTo
             // An always-on screen is drawn once a minute, too seldom for a time.
             val timed = !ambient && playback.durationMs > 0 && !playback.live
             val at = sought?.let { (it * playback.durationMs).toLong() } ?: position
@@ -185,7 +185,7 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
             // Along the round edge, so four fit.
             val settings = model.settings
             val ways = buildList<@Composable (Modifier) -> Unit> {
-                if (settings.shows(Button.Devices)) add { Way(Icons.Rounded.Devices, "Devices", it, peer != null || playback.castingTo != null, onClick = actions.devices) }
+                if (settings.shows(Button.Devices)) add { Way(Icons.Rounded.Devices, "Devices", it, peer != null || remote.onWatch || playback.castingTo != null, onClick = actions.devices) }
                 if (settings.shows(Button.Lyrics)) add { Way(Icons.Rounded.Lyrics, "Lyrics", it, glyph = 21.dp, onClick = actions.lyrics) }
                 if (settings.shows(Button.Volume)) add { Way(Icons.AutoMirrored.Rounded.VolumeUp, "Set volume", it, onClick = actions.volume) }
                 if (peer != null) { if (settings.shows(Button.Continue)) add { Way(Icons.Rounded.PhoneAndroid, "Continue on phone", it) { model.continueHere(peer.id) } } }

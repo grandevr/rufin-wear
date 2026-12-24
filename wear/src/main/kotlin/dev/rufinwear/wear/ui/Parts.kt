@@ -115,12 +115,13 @@ fun Busy() = Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressInd
 
 /** What is wrong, in the middle of the screen, with the way out of it. */
 @Composable
-fun TroubleMessage(trouble: Trouble, openOnPhone: () -> Unit, retry: (() -> Unit)? = null) {
+fun TroubleMessage(trouble: Trouble, openOnPhone: () -> Unit, saved: (() -> Unit)? = null, retry: (() -> Unit)? = null) {
     val told = trouble.told()
     Column(Modifier.fillMaxSize().padding(horizontal = 26.dp), Arrangement.spacedBy(6.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         Text(told.title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
         Text(told.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         if (told.onPhone) CompactButton(openOnPhone) { Text("Open on phone") }
         else if (retry != null) CompactButton(retry) { Text("Try again") }
+        if (saved != null) CompactButton(saved) { Text("On this watch") }
     }
 }

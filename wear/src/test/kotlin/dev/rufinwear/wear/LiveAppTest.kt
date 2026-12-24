@@ -112,7 +112,7 @@ class LiveAppTest(private val size: Int) {
         // These walks use the buttons that start off.
         val settings = Settings(RuntimeEnvironment.getApplication())
         for (button in listOf(Button.Lyrics, Button.Queue)) settings.show(button, true)
-        val model = RemoteModel(link, Settings(RuntimeEnvironment.getApplication()), Pins(RuntimeEnvironment.getApplication()))
+        val model = RemoteModel(link, Settings(RuntimeEnvironment.getApplication()), Pins(RuntimeEnvironment.getApplication()), nothingSaved())
         scope.launch { model.follow(MutableStateFlow(ambient)) }
         ui.setContent { RemoteApp(model, ambient) }
         return model

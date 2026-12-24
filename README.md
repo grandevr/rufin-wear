@@ -9,6 +9,7 @@ Control [Rufin](https://github.com/rufin-app/rufin) from your Wear OS watch.
 - Play, pause, skip and change the volume with the crown
 - Follow the lyrics, line by line or word by word
 - Browse your playlists and library, or search, and play what you pick on your phone
+- Save music to your watch and listen without your phone
 - Control the other devices in your Rufin Connect profile, or move their music to your phone
 - Open the queue, mark favorites, and set shuffle, repeat or a sleep timer
 - Start your favorite albums and playlists with one tap from a tile
@@ -27,6 +28,20 @@ You need Rufin on your Android phone and a watch with Wear OS 3 or later.
 Then open Rufin Wear on your watch.
 
 You can also install the watch app with [Wear Installer 2](https://freepoc.org/wear-installer-2-help-page/) or `adb install`. Use the same version on both.
+
+## Listen without your phone
+
+You can save albums, playlists and songs to your watch and play them there through Bluetooth headphones. This works when Rufin plays from Navidrome or another Subsonic server.
+
+1. In Rufin Wear on your phone, find **Listen without your phone** and tap **Set up**. The address and username are filled in from Rufin, so you only add your password. The password itself isn't stored.
+2. On your watch, open an album or playlist and tap **Save to watch**. You can also hold any album, playlist or song.
+3. Your saved music is under **On this watch** in the library, and it is offered when your phone is out of reach.
+
+- Saving is much faster when your watch is on Wi-Fi and can reach your server. Otherwise the songs come over your phone, which takes a while for a whole album.
+- Lyrics are saved too, where there are any.
+- If a playlist changed, open it under **On this watch** and tap **Check for changes**.
+- Choose between smaller files and better sound in **Settings**.
+- To switch between your watch and your phone, tap the devices button.
 
 ## Updates
 
@@ -58,7 +73,8 @@ On the player, swipe to get around:
 
 ## Good to know
 
-- Music plays on your phone or your other devices, not on the watch. Keep your phone nearby.
+- Music you pick from the library plays on your phone or your other devices, so keep your phone nearby. Only music you saved to the watch plays on the watch.
+- What you play from the watch isn't counted in your listening history.
 - Music you pick from the library plays wherever your phone's music plays, which is the phone itself unless you choose another device. After **Play on…**, your phone stays with that device until you choose another under **Devices**.
 - Lyrics come from Rufin. For music another device plays on its own, they are looked up on [LRCLIB](https://lrclib.net), unless you turned off online lyrics or use private mode in Rufin. Tap the line you hear and they follow along.
 

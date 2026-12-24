@@ -2,4 +2,6 @@
     <string name="app_name">Rufin Wear</string>
     <string name="tile_name">Rufin</string>
     <string name="favorites_tile_name">Rufin favorites</string>
+    <string name="saving_channel">Saving music to the watch</string>
+    <string name="saving">Saving music</string>
 </resources>

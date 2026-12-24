@@ -46,7 +46,7 @@ interface Host {
 }
 
 /** Answers the watch's requests from Rufin's API. */
-class Relay(private val client: RufinClient, private val host: Host, scope: CoroutineScope) {
+class Relay(private val client: RufinClient, private val host: Host, scope: CoroutineScope, private val music: MusicServer? = null) {
     private val lyrics = Lyrics(client)
     private val tracker = StateTracker(client, host, scope)
     private val peers = Mutex()
@@ -55,7 +55,8 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
     }
 
     suspend fun handle(request: Request): Reply = try {
-        tracker.keep()
+        // A song for the watch comes from the music server, so Rufin can sleep.
+        if (request !is Request.SongLink && request !is Request.SongPart) tracker.keep()
         when (request) {
             is Request.Watch -> tracker.next(request.since, request.waitMs)
             // One after another there: two quick taps on play would otherwise both see it paused.
@@ -72,11 +73,16 @@ class Relay(private val client: RufinClient, private val host: Host, scope: Coro
             is Request.SetOutput -> done { client.post("/api/outputs", choice(request.output)); tracker.outputChanged() }
             is Request.PlayOn -> done { peers.withLock { playOn(request) } }
             is Request.Lyrics -> request.peer?.let { lyrics.there(it) } ?: lyrics.here()
+            is Request.SongLink -> Reply.Link(server().link(request.uri, request.quality))
+            is Request.SongPart -> server().part(request.uri, request.quality, request.offset)
+            is Request.SongLyrics -> server().lyrics(request.uri)
         }
     } catch (failure: Throwable) {
         failure.rethrowCancellation()
         failed(failure, host)
     }
+
+    private fun server() = music ?: throw MusicTrouble(Problem.NoMusicServer)
 
     fun close() = tracker.stop()
 
@@ -328,6 +334,7 @@ private val Node.id get() = when (this) {
 
 internal fun failed(failure: Throwable, host: Host): Reply.Failed = when (failure) {
     is NotSignedIn -> Reply.Failed(Problem.NotApproved)
+    is MusicTrouble -> Reply.Failed(failure.problem, failure.message.orEmpty())
     is Unreachable -> Reply.Failed(if (host.rufinInstalled) Problem.NotRunning else Problem.NotInstalled)
     else -> failure.message.orEmpty().let {
         Reply.Failed(if (it.contains("No source selected", ignoreCase = true)) Problem.NoSource else Problem.Failed, it)

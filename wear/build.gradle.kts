@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 fun setting(name: String) = providers.gradleProperty("rufinwear.$name").get()
@@ -52,6 +53,12 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("release
 
 dependencies {
     implementation(project(":protocol"))
+    implementation(libs.serialization.json)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.session)
+    // For the way to the headphones when none are connected.
+    implementation(libs.media3.ui)
+    implementation(libs.work)
     implementation(libs.coroutines.android)
     implementation(libs.coroutines.play)
     implementation(libs.coroutines.guava)

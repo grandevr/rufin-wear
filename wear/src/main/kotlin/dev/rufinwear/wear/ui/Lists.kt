@@ -17,6 +17,8 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Folder
@@ -28,8 +30,10 @@ import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -78,6 +82,7 @@ import dev.rufinwear.protocol.Reply
 import dev.rufinwear.protocol.Request
 import dev.rufinwear.protocol.Row
 import dev.rufinwear.wear.RemoteModel
+import dev.rufinwear.wear.Saved
 import dev.rufinwear.wear.Trouble
 import dev.rufinwear.wear.line
 import dev.rufinwear.wear.order
@@ -107,7 +112,7 @@ private val shelves: List<Triple<Node, String, ImageVector>> = listOf(
 )
 
 @Composable
-fun LibraryPage(open: (Node, String) -> Unit, search: (String) -> Unit, settings: () -> Unit) {
+fun LibraryPage(open: (Node, String) -> Unit, search: (String) -> Unit, saved: () -> Unit, settings: () -> Unit) {
     val ask = rememberTextInput("Search", search)
     ListScreen { spec ->
         item { ListHeader(Modifier.transformedHeight(this, spec)) { Text("Library") } }
@@ -115,6 +120,7 @@ fun LibraryPage(open: (Node, String) -> Unit, search: (String) -> Unit, settings
         items(shelves, key = { it.second }) { (node, title, icon) ->
             ListRow(title, { open(node, title) }, spec) { Icon(icon, null, Modifier.size(24.dp)) }
         }
+        item { ListRow("On this watch", saved, spec) { Icon(Icons.Rounded.Watch, null, Modifier.size(24.dp)) } }
         // Always here: the player's buttons can be hidden and its swipes changed.
         item { ListRow("Settings", settings, spec) { Icon(Icons.Rounded.Settings, null, Modifier.size(24.dp)) } }
     }
@@ -177,7 +183,8 @@ class Shelf : ViewModel() {
 }
 
 @Composable
-fun BrowseScreen(model: RemoteModel, shelf: Shelf, node: Node, title: String, startQuery: String, open: (Node, String) -> Unit, played: () -> Unit) {
+fun BrowseScreen(model: RemoteModel, shelf: Shelf, node: Node, title: String, startQuery: String, open: (Node, String) -> Unit, saved: (String) -> Unit, played: () -> Unit) {
+    val contents by model.saved.contents.collectAsState()
     var query by rememberSaveable { mutableStateOf(startQuery) }
     var retries by remember { mutableIntStateOf(0) }
     val pages = remember(node, query) { shelf.pages(model, node, query) }
@@ -208,6 +215,14 @@ fun BrowseScreen(model: RemoteModel, shelf: Shelf, node: Node, title: String, st
                 FilledIconButton({ play(Playable.Page(node, query)) }) { Icon(Icons.Rounded.PlayArrow, "Play") }
                 FilledTonalIconButton({ play(Playable.Page(node, query), shuffle = true) }) { Icon(Icons.Rounded.Shuffle, "Shuffle") }
                 FilledTonalIconButton({ play(Playable.Page(node, query), Mode.Append) }) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") }
+            }
+        }
+        // The whole of one album or playlist, or the favorites; not a filtered part, nor everything there is.
+        if (pages.rows.isNotEmpty() && node.playsWhole && node != Node.Songs && query.isEmpty()) item {
+            val whole = Row("", title, "", if (node is Node.Album) pages.rows.first().art else node.art, node, Playable.Page(node))
+            val kept = remember(contents) { model.saved.holds(whole) }
+            CompactButton({ if (kept) saved(Saved.key(whole)!!) else model.save(whole) }, icon = { Icon(if (kept) Icons.Rounded.DownloadDone else Icons.Rounded.Download, null) }) {
+                Text(if (kept) "On this watch" else "Save to watch")
             }
         }
         if (node == Node.Search || (node.filters && (pages.rows.size > FEW || query.isNotEmpty()))) item {
@@ -245,7 +260,7 @@ fun BrowseScreen(model: RemoteModel, shelf: Shelf, node: Node, title: String, st
     }
     var elsewhere by remember { mutableStateOf<Row?>(null) }
     chosen?.let { row -> PlayOptions(row, { chosen = null }, ::play, { elsewhere = row }.takeIf { model.now.value.state?.outputs == true },
-        if (row.open == null || row.play == null) null else if (model.pins.holds(row)) "Remove from tile" else "Pin to tile") { model.pin(row) } }
+        if (row.open == null || row.play == null) null else if (model.pins.holds(row)) "Remove from tile" else "Pin to tile", model.saved.holds(row).takeIf { row.uri != null || row.play is Playable.Page }, { model.save(row) }) { model.pin(row) } }
     elsewhere?.let { row -> PlayOn(model, row, { elsewhere = null }, played) }
 }
 
@@ -274,7 +289,8 @@ private fun PlayOn(model: RemoteModel, row: Row, dismiss: () -> Unit, played: ()
 
 /** What a long press on a row offers. */
 @Composable
-private fun PlayOptions(row: Row, dismiss: () -> Unit, play: (Playable, Mode, Boolean) -> Unit, elsewhere: (() -> Unit)?, pin: String?, onPin: () -> Unit) {
+private fun PlayOptions(row: Row, dismiss: () -> Unit, play: (Playable, Mode, Boolean) -> Unit, elsewhere: (() -> Unit)?, pin: String?,
+    saved: Boolean?, onSave: () -> Unit, onPin: () -> Unit) {
     val what = row.uri?.let(Playable::Track) ?: row.play ?: return
     fun pick(mode: Mode, shuffle: Boolean = false) { dismiss(); play(if (mode == Mode.Replace) row.play ?: what else what, mode, shuffle) }
     AlertDialog(true, dismiss, title = { Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis) }) {
@@ -283,6 +299,7 @@ private fun PlayOptions(row: Row, dismiss: () -> Unit, play: (Playable, Mode, Bo
         item { FilledTonalButton({ pick(Mode.Next) }, Modifier.fillMaxWidth()) { Text("Play next") } }
         item { FilledTonalButton({ pick(Mode.Append) }, Modifier.fillMaxWidth()) { Text("Add to queue") } }
         if (elsewhere != null && row.play != null) item { FilledTonalButton({ dismiss(); elsewhere() }, Modifier.fillMaxWidth()) { Text("Play on…") } }
+        if (saved != null) item { FilledTonalButton({ dismiss(); onSave() }, Modifier.fillMaxWidth()) { Text(if (saved) "Remove from watch" else "Save to watch") } }
         if (pin != null) item { FilledTonalButton({ dismiss(); onPin() }, Modifier.fillMaxWidth()) { Text(pin) } }
     }
 }
@@ -344,6 +361,14 @@ private val Row.icon: ImageVector get() = when (open) {
 private val Node.playsWhole get() = when (this) {
     is Node.Album, is Node.Artist, is Node.ArtistSongs, is Node.Genre, is Node.Playlist, is Node.SmartPlaylist, Node.Songs, Node.Favorites -> true
     else -> false
+}
+
+/** The cover of a page, as the row that led to it has it. */
+private val Node.art get() = when (this) {
+    is Node.Playlist -> "l:$id"
+    is Node.SmartPlaylist -> "m:$id"
+    is Node.Genre -> "g:$id"
+    else -> null
 }
 
 private val Node.filters get() = this != Node.Home && this != Node.Radio && this !is Node.Album

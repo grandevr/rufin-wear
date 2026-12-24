@@ -53,17 +53,23 @@ data class Remote(
     val peerVolume: Map<String, Float> = emptyMap(),
     /** Where the song of a paired device is, once the person tapped the line of its lyrics that is sung. */
     val place: Place? = null,
+    /** What the watch plays itself, and when that was told. */
+    val own: Playback? = null,
+    val ownAt: Long = 0,
 ) {
+    /** Whether the buttons act on the watch's own player. */
+    val onWatch: Boolean get() = target == WATCH
+
     val peer: Peer? get() = target?.let { id -> state?.peers?.firstOrNull { it.id == id } }
 
     /** What the player shows, for the phone and for a paired device alike. */
     val playback: Playback get() = peer?.let {
         Playback(if (it.playing) Status.Playing else if (it.hasSession) Status.Paused else Status.Stopped,
             title = it.title, artist = it.artist, art = it.art, volume = peerVolume[it.id])
-    } ?: state?.playback ?: Playback()
+    } ?: (if (onWatch) own else state?.playback) ?: Playback()
 
     /** What plays, as far as its lyrics go; null when nothing does. */
-    val song: Song? get() = playback.title.takeIf { it.isNotEmpty() }?.let { Song(target.takeIf { peer != null }, if (peer != null) peer?.uri else playback.uri, it) }
+    val song: Song? get() = playback.title.takeIf { it.isNotEmpty() }?.let { Song(target.takeIf { peer != null || onWatch }, if (peer != null) peer?.uri else playback.uri, it) }
 
     val sings get() = playback.status == Status.Playing && !playback.loading
 
@@ -79,7 +85,12 @@ data class Remote(
     }
 
     fun position(now: Long): Long = playback.run {
-        if (status != Status.Playing || loading || durationMs <= 0) positionMs else (positionMs + now - at).coerceIn(0, durationMs)
+        if (status != Status.Playing || loading || durationMs <= 0) positionMs else (positionMs + now - if (onWatch) ownAt else at).coerceIn(0, durationMs)
+    }
+
+    companion object {
+        /** The [target] that is the watch itself; a paired device's id is a long key. */
+        const val WATCH = "watch"
     }
 }
 
@@ -97,7 +108,14 @@ data class Place(val song: Song, val ms: Long, val since: Long, val runs: Boolea
     fun at(now: Long) = if (runs) ms + now - since else ms
 }
 
-class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins: Pins) : ViewModel() {
+/** What the watch has of its own: the songs saved on it, their player, and the work of saving. */
+class OnWatch(val saved: Saved, val player: WatchPlayer, val saving: StateFlow<Saving?>, val save: () -> Unit)
+
+class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins: Pins, private val own: OnWatch) : ViewModel() {
+    val saved get() = own.saved
+    val saving get() = own.saving
+
+
     /** The queue as it was last read, with the order it was read in. It shows at once when it is opened again. */
     var queued by mutableStateOf<Queued?>(null)
         private set
@@ -137,7 +155,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
             val turned = it.state?.playback?.volume?.takeIf { clock() - turnedAt < VOLUME_SETTLES }
             val state = if (turned == null || told.playback.volume == null) told else told.copy(playback = told.playback.copy(volume = turned))
             // A device that left the profile can't be the one controlled.
-            it.copy(state = state, trouble = null, at = clock(), target = it.target?.takeIf { id -> state.peers.any { peer -> peer.id == id } }).placed(clock())
+            it.copy(state = state, trouble = null, at = clock(), target = it.target?.takeIf { id -> id == Remote.WATCH || state.peers.any { peer -> peer.id == id } }).placed(clock())
         }
     } catch (failure: Exception) {
         if (failure is CancellationException) throw failure
@@ -177,6 +195,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
 
     private fun command(command: Command, change: (Playback.() -> Playback)? = null) {
         val target = remote.value.target
+        if (target == Remote.WATCH) return own.player.command(command)
         act(if (change != null && target == null) guess(change) else { it -> it }) { link.get(Request.Do(command, target)) }
     }
 
@@ -194,7 +213,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
 
     /** Goes to [ms], or just before the end: a finger that slips past it means the end of this song, not the next one. */
     fun seekTo(ms: Long) {
-        val to = ms.coerceIn(0, maxOf(0, (remote.value.state?.playback?.durationMs ?: 0) - BEFORE_END))
+        val to = ms.coerceIn(0, maxOf(0, remote.value.playback.durationMs - BEFORE_END))
         command(Command.SeekTo(to)) { copy(positionMs = to) }
     }
 
@@ -213,6 +232,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
 
     /** The lyrics of [song], which Rufin may still be looking for. */
     suspend fun lyrics(song: Song): Reply.Lyrics {
+        if (song.peer == Remote.WATCH) return (withContext(Dispatchers.IO) { song.uri?.let(saved::lyrics) } ?: Reply.Lyrics(LyricsState.None)).also { words.put(song, it) }
         repeat(LYRICS_TRIES) {
             val lyrics = link.get(Request.Lyrics(song.peer)) as Reply.Lyrics
             // Right after a change of song they can still be those of the one before.
@@ -238,6 +258,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
     fun sleep(minutes: Int) = command(Command.Sleep(minutes)) { copy(sleeping = minutes > 0) }
     fun jump(position: Int) = command(Command.Jump(position))
     fun favorite() {
+        if (remote.value.onWatch) return
         val playing = remote.value.state?.playback ?: return
         val uri = playing.uri ?: return
         command(Command.Favorite(uri, !playing.favorite)) { copy(favorite = !favorite) }
@@ -247,6 +268,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
     private val volumes = Channel<Pair<Float, String?>>(Channel.CONFLATED)
 
     init {
+        viewModelScope.launch { followOwn() }
         viewModelScope.launch { keepQueue() }
         viewModelScope.launch {
             for ((level, target) in volumes) {
@@ -268,6 +290,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
 
     fun setVolume(level: Float) {
         val target = remote.value.target
+        if (target == Remote.WATCH) return own.player.command(Command.Volume(level))
         remote.update {
             if (target != null) it.copy(peerVolume = it.peerVolume + (target to level)) else guess { copy(volume = level) }(it)
         }
@@ -280,11 +303,36 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
 
     /** The library plays on the phone, so that is what the player shows from then on. */
     fun play(what: Playable, mode: Mode = Mode.Replace, shuffle: Boolean = false) {
-        if (mode == Mode.Replace) control(null)
+        if (mode == Mode.Replace) { own.player.pause(); control(null) }
         act(done = when (mode) { Mode.Replace -> null; Mode.Next -> "Plays next"; Mode.Append -> "Added to queue" }) {
             link.get(Request.Play(what, mode, shuffle))
         }
     }
+
+    private suspend fun followOwn() {
+        // An app that is opened while the watch plays shows that.
+        if (own.player.playback.value?.status == Status.Playing) control(Remote.WATCH)
+        own.player.playback.collect { playing ->
+            remote.update { it.copy(own = playing, ownAt = clock(), target = it.target.takeIf { target -> playing != null || target != Remote.WATCH }) }
+        }
+    }
+
+    /** Plays [songs] on the watch, as far as they are here, from [start] on. */
+    fun playHere(songs: List<SavedSong>, start: SavedSong? = null, shuffle: Boolean = false) {
+        val here = songs.filter { it.here }
+        if (here.isEmpty()) return
+        own.player.play(here, start?.let(here::indexOf)?.coerceAtLeast(0) ?: 0, shuffle)
+        control(Remote.WATCH)
+    }
+
+    /** Saves [row] to the watch, or takes it off again. */
+    fun save(row: Row) {
+        if (saved.holds(row)) { saved.remove(row); notices.trySend("Removed from watch"); return }
+        saved.add(row); own.save()
+        notices.trySend("Saving to watch")
+    }
+
+    fun saveAgain(key: String? = null) { key?.let(saved::renew); own.save() }
 
     fun takeOver(peer: Peer) = act(done = "Taken over") {
         link.get(Request.TakeOver(peer.id))
@@ -312,13 +360,13 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
         queueOpened = true
         // One at a time, so an older answer never lands on a newer one.
         queueReads.withLock {
-            val order = remote.value.state?.playback?.order
-            queued = Queued(order, link.get(Request.Queue()) as Reply.QueueRows)
+            val now = remote.value
+            queued = if (now.onWatch) Queued(now.own?.order, own.player.queue()) else Queued(now.state?.playback?.order, link.get(Request.Queue()) as Reply.QueueRows)
         }
     }
 
     /** Keeps a queue that was opened before up to date, shown or not, so it is right the next time. */
-    private suspend fun keepQueue() = remote.map { it.state?.playback?.run { order to queuePosition } }.distinctUntilChanged().collectLatest {
+    private suspend fun keepQueue() = remote.map { (if (it.onWatch) it.own else it.state?.playback)?.run { Triple(it.onWatch, order, queuePosition) } }.distinctUntilChanged().collectLatest {
         if (!queueOpened) return@collectLatest
         try { readQueue() } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
@@ -343,6 +391,9 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
     suspend fun cover(key: String, size: Int): ImageBitmap? {
         val id = "$size $key"
         covers[id]?.let { return it }
+        withContext(Dispatchers.IO) { saved.cover(key)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } }?.let { found ->
+            return found.asImageBitmap().also { covers.put(id, it) }
+        }
         var tries = 0
         var bytes: ByteArray? = null
         while (bytes == null) bytes = try { (link.get(Request.Art(key, size)) as Reply.Image).bytes } catch (failure: Exception) {
