@@ -35,7 +35,7 @@ class SetupScreenTest {
         var setup by mutableStateOf<Setup>(Setup.NoController)
         var install by mutableStateOf<Install>(Install.Idle)
         var asked: Pair<String, String>? = null
-        ui.setContent { MaterialTheme { SetupScreen(setup, watch, "1717", {}, {}, install) { code, address -> asked = code to address } } }
+        ui.setContent { MaterialTheme { SetupScreen(setup, watch, "1717", {}, {}, install, { code, address -> asked = code to address }) } }
         ui.onNodeWithText("Turn on Rufin's Controller").assertIsDisplayed(); shot("controller")
         setup = Setup.Approve("835390")
         ui.onNodeWithText("835 390").assertIsDisplayed(); shot("approve")
@@ -54,6 +54,32 @@ class SetupScreenTest {
         ui.onNodeWithText("Watch ready").assertIsDisplayed(); shot("ready")
         ui.onNodeWithText("Reinstall or update the watch app").performScrollTo().performClick()
         ui.onNodeWithText("Update").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun `a newer version is offered, the phone app first`() {
+        var watch by mutableStateOf<Watch>(Watch.Ready("Pixel Watch", WatchApp.Same))
+        var update by mutableStateOf<Update>(Update.Current)
+        var tapped = 0
+        ui.setContent { MaterialTheme { SetupScreen(Setup.Ready("Pixel"), watch, "1717", {}, {}, version = "0.6.0", update = update, onUpdate = { tapped++ }) } }
+        ui.onNodeWithText("You have the latest version.").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Phone app: 0.6.0\nWatch app: 0.6.0").assertIsDisplayed(); shot("updates-current")
+        ui.onNodeWithText("Check for updates").performScrollTo().performClick()
+        assertEquals(1, tapped)
+
+        // Updating the watch app to a version about to be replaced would be work for nothing.
+        watch = Watch.Ready("Pixel Watch", WatchApp.Older)
+        ui.onNodeWithText("Update the watch app").assertExists()
+        val release = Release("0.7.0", Download("", 1, null))
+        update = Update.Available(release)
+        ui.onNodeWithText("Rufin Wear 0.7.0 is available").assertIsDisplayed()
+        ui.onNodeWithText("Update the watch app").assertDoesNotExist(); shot("updates-available")
+        ui.onNodeWithText("Update phone app").performClick()
+        assertEquals(2, tapped)
+        update = Update.Loading(release, 40); ui.onNodeWithText("Downloading… 40%").assertIsDisplayed()
+        update = Update.Loaded(release, File("x")); ui.onNodeWithText("Install").assertIsDisplayed()
+        update = Update.Available(release, "The download was damaged. Try again."); ui.onNodeWithText("The download was damaged. Try again.").assertIsDisplayed()
+        update = Update.Available(Release("0.7.0", null)); ui.onNodeWithText("Open download page").assertIsDisplayed()
+        update = Update.NotChecked; ui.onNodeWithText("Couldn't check for updates. Try again later.").performScrollTo().assertIsDisplayed()
     }
 
     private fun shot(name: String) = File("build/screens").apply { mkdirs() }.resolve("$name.png").outputStream()

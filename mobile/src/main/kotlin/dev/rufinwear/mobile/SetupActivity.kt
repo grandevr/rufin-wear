@@ -71,11 +71,13 @@ sealed interface Setup {
 /** The watch's side: whether one is there and has the watch app. */
 sealed interface Watch {
     data object Checking : Watch
-    /** [outdated] is a watch app older than the one this app carries. */
-    data class Ready(val name: String, val outdated: Boolean = false) : Watch
+    data class Ready(val name: String, val app: WatchApp = WatchApp.Unknown) : Watch
     data class WithoutApp(val name: String) : Watch
     data object None : Watch
 }
+
+/** The watch app's version next to this app's, which has to be the same. */
+enum class WatchApp { Unknown, Older, Same, Newer }
 
 class SetupActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,7 +85,7 @@ class SetupActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MaterialTheme(if (isSystemInDarkTheme()) Dark else Light) {
-                Surface(Modifier.fillMaxSize()) { Screen(application as App, ::openRufin) }
+                Surface(Modifier.fillMaxSize()) { Screen(application as App, ::openRufin, ::open) }
             }
         }
     }
@@ -92,8 +94,10 @@ class SetupActivity : ComponentActivity() {
         val rufin = (application as App).host.rufin
         val open = rufin?.let(packageManager::getLaunchIntentForPackage)
             ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://rufin.app/download"))
-        runCatching { startActivity(open) }
+        open(open)
     }
+
+    private fun open(intent: Intent) { runCatching { startActivity(intent) } }
 }
 
 private suspend fun check(app: App): Setup {
@@ -120,11 +124,18 @@ private suspend fun check(app: App): Setup {
 }
 
 /** A watch app from before 0.5.0 doesn't tell its version, and one that has not asked yet may be any. */
-private fun outdated(app: App): Boolean = app.store.watchVersion in 1 until app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode.toInt()
+private fun watchApp(app: App): WatchApp = app.store.watchVersion.let {
+    when {
+        it == 0 -> WatchApp.Unknown
+        it < app.version -> WatchApp.Older
+        it > app.version -> WatchApp.Newer
+        else -> WatchApp.Same
+    }
+}
 
 private suspend fun findWatch(app: App): Watch = try {
     val ready = Wearable.getCapabilityClient(app).getCapability(Wire.WATCH_CAPABILITY, CapabilityClient.FILTER_ALL).await().nodes.firstOrNull()
-    if (ready != null) Watch.Ready(ready.displayName, outdated(app))
+    if (ready != null) Watch.Ready(ready.displayName, watchApp(app))
     else Wearable.getNodeClient(app).connectedNodes.await().firstOrNull()?.let { Watch.WithoutApp(it.displayName) } ?: Watch.None
 } catch (failure: Exception) {
     if (failure is CancellationException) throw failure
@@ -133,7 +144,7 @@ private suspend fun findWatch(app: App): Watch = try {
 }
 
 @Composable
-private fun Screen(app: App, openRufin: () -> Unit) {
+private fun Screen(app: App, openRufin: () -> Unit, open: (Intent) -> Unit) {
     var setup by remember { mutableStateOf<Setup>(Setup.Checking) }
     var watch by remember { mutableStateOf<Watch>(Watch.Checking) }
     var port by rememberSaveable { mutableStateOf(app.store.port.toString()) }
@@ -153,20 +164,34 @@ private fun Screen(app: App, openRufin: () -> Unit) {
             }
         }
     }
+    val update by app.updates.progress.collectAsState()
+    LaunchedEffect(owner) { owner.repeatOnLifecycle(Lifecycle.State.STARTED) { app.updates.checkIfDue() } }
+    // Once by itself; the button is there for when it was dismissed.
+    LaunchedEffect(update) { (update as? Update.Loaded)?.takeIf { !it.shown }?.let { open(app.updates.install(it)) } }
     SetupScreen(setup, watch, port, { typed ->
         port = typed.filter(Char::isDigit).take(5)
         port.toIntOrNull()?.takeIf { it in 1..65535 }?.let { app.store.port = it; round++ }
-    }, openRufin, app.installer.progress.collectAsState().value, app.installer::start)
+    }, openRufin, app.installer.progress.collectAsState().value, app.installer::start,
+        app.updates.version, update) {
+        when (val now = update) {
+            is Update.Available -> if (now.release.app != null) app.updates.load(now.release) else open(Intent(Intent.ACTION_VIEW, Uri.parse(Updates.PAGE)))
+            is Update.Loaded -> open(app.updates.install(now))
+            else -> app.updates.check()
+        }
+    }
 }
 
 @Composable
 fun SetupScreen(setup: Setup, watch: Watch, port: String, onPort: (String) -> Unit, openRufin: () -> Unit,
-    install: Install = Install.Idle, onInstall: (code: String, address: String) -> Unit = { _, _ -> }) {
+    install: Install = Install.Idle, onInstall: (code: String, address: String) -> Unit = { _, _ -> },
+    version: String = "", update: Update = Update.Unchecked, onUpdate: () -> Unit = {}) {
+    val waiting = update is Update.Available || update is Update.Loading || update is Update.Loaded
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 560.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Rufin Wear", style = MaterialTheme.typography.headlineMedium)
             Text("Connects your watch to Rufin on this phone.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (waiting) UpdateStep(watch, version, update, onUpdate)
             when (setup) {
                 Setup.Checking -> Step("Looking for Rufin…", "")
                 Setup.NoRufin -> Step("Install Rufin", "Rufin isn't on this phone yet.") { Button(openRufin) { Text("Get Rufin") } }
@@ -190,15 +215,56 @@ fun SetupScreen(setup: Setup, watch: Watch, port: String, onPort: (String) -> Un
                 is Watch.WithoutApp -> Step("Rufin Wear isn't on your watch yet", "${watch.name} is connected. Install the watch app below. This changes by itself once the app is there.")
                 Watch.None -> Step("No watch connected", "Check that your Wear OS watch is on, nearby and paired with this phone.")
             }
-            if (watch !is Watch.Checking) InstallStep(watch, install, onInstall)
+            if (watch !is Watch.Checking) InstallStep(watch, waiting, install, onInstall)
+            if (!waiting) UpdateStep(watch, version, update, onUpdate)
         }
     }
 }
 
-/** Puts the watch app on the watch. Open where it is needed, and one tap away otherwise. */
+/** The versions of both apps, and the way to a newer one. The watch app comes with the phone app. */
 @Composable
-private fun InstallStep(watch: Watch, install: Install, start: (code: String, address: String) -> Unit) {
-    val needed = watch is Watch.WithoutApp || (watch as? Watch.Ready)?.outdated == true
+private fun UpdateStep(watch: Watch, version: String, update: Update, onUpdate: () -> Unit) {
+    val newest = when (update) {
+        is Update.Available -> update.release
+        is Update.Loading -> update.release
+        is Update.Loaded -> update.release
+        else -> null
+    }
+    val onWatch = when (watch) {
+        Watch.Checking, Watch.None -> "no watch connected"
+        is Watch.WithoutApp -> "not installed"
+        is Watch.Ready -> when (watch.app) {
+            WatchApp.Same -> version
+            WatchApp.Older -> "older than the phone app"
+            WatchApp.Newer -> "newer than the phone app"
+            WatchApp.Unknown -> "open it on your watch to see its version"
+        }
+    }
+    Step(if (newest == null) "Updates" else "Rufin Wear ${newest.version} is available", "Phone app: $version\nWatch app: $onWatch") {
+        val text = MaterialTheme.typography.bodyMedium
+        if (newest != null) Text("Update the phone app first. Then open it again to update the watch app.", style = text)
+        when (update) {
+            Update.Unchecked, Update.Checking -> Text("Checking for updates…", style = text)
+            Update.Current -> Text(if ((watch as? Watch.Ready)?.app == WatchApp.Older) "The phone app is up to date. Update the watch app above." else "You have the latest version.", style = text)
+            Update.NotChecked -> Text("Couldn't check for updates. Try again later.", style = text)
+            is Update.Available -> {
+                update.problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = text) }
+                Button(onUpdate) { Text(if (update.release.app != null) "Update phone app" else "Open download page") }
+            }
+            is Update.Loading -> Text("Downloading… ${update.percent}%", style = text)
+            is Update.Loaded -> {
+                Text("Android may ask you to allow installs from Rufin Wear.", style = text)
+                Button(onUpdate) { Text("Install") }
+            }
+        }
+        if (update == Update.Current || update == Update.NotChecked) TextButton(onUpdate) { Text("Check for updates") }
+    }
+}
+
+/** Puts the watch app on the watch. Open where it is needed, and one tap away otherwise; a newer phone app comes first. */
+@Composable
+private fun InstallStep(watch: Watch, waiting: Boolean, install: Install, start: (code: String, address: String) -> Unit) {
+    val needed = watch is Watch.WithoutApp || (watch as? Watch.Ready)?.app == WatchApp.Older && !waiting
     var opened by rememberSaveable { mutableStateOf(false) }
     var code by rememberSaveable { mutableStateOf("") }
     var address by rememberSaveable { mutableStateOf("") }

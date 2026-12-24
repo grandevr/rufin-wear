@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -16,9 +18,13 @@ android {
         versionCode = 100_000 + setting("versionCode").toInt()
         versionName = setting("versionName")
     }
-    signingConfigs.getByName("debug") {
-        storeFile = rootProject.file("signing/debug.keystore"); storePassword = "android"
-        keyAlias = "androiddebugkey"; keyPassword = "android"
+    // The published apps' key, which is not in the repository. Without it a build is signed with this computer's debug key.
+    val published = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { file ->
+        val key = Properties().apply { file.inputStream().use(::load) }
+        signingConfigs.create("published") {
+            storeFile = rootProject.file(key.getProperty("storeFile")); storePassword = key.getProperty("storePassword")
+            keyAlias = key.getProperty("keyAlias"); keyPassword = key.getProperty("keyPassword")
+        }
     }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -26,7 +32,7 @@ android {
     buildTypes.getByName("release") {
         isMinifyEnabled = true
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-        signingConfig = signingConfigs.getByName("debug")
+        signingConfig = published ?: signingConfigs.getByName("debug")
     }
     testOptions.unitTests {
         isIncludeAndroidResources = true

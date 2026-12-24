@@ -36,7 +36,9 @@ class App : Application() {
     val store by lazy { Preferences(this) }
     val client by lazy { RufinClient(store) }
     val host by lazy { AndroidHost(this) }
-    val installer by lazy { WatchInstaller(this, scope) }
+    val version by lazy { packageManager.getPackageInfo(packageName, 0).longVersionCode.toInt() }
+    val installer by lazy { WatchInstaller(this, scope, installed = { store.watchVersion = version }) }
+    val updates by lazy { Updates(this, scope) }
     val relay by lazy { Relay(client, host, scope) }
 }
 
