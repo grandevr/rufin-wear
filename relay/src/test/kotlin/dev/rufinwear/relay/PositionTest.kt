@@ -87,4 +87,43 @@ class PositionTest {
         assertTrue("${second.playback.positionMs}", second.playback.positionMs < 700)
         relay.close(); scope.cancel(); server.stop(0)
     }
+
+    @Test fun `another change with the position from before does not set the song back, and the watch learns how long it waited`() {
+        val events = java.util.concurrent.LinkedBlockingQueue<String>()
+        fun song(ms: Int, volume: String = "0.5") = """{"state":"playing","position_ms":$ms,"duration_ms":180000,"volume":$volume,"current":{"track":{"uri":"One","title":"One"}}}"""
+        val rufin = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
+            createContext("/") { it.sendResponseHeaders(404, -1); it.close() }
+            createContext("/api/connect") { call -> call.sendResponseHeaders(200, 0); if (call.requestURI.path == "/api/connect") call.responseBody.use { it.write("{}".toByteArray()) } else call.responseBody.flush() }
+            createContext("/api/playback") { call ->
+                call.sendResponseHeaders(200, 0)
+                if (call.requestURI.path == "/api/playback/events") while (true) { call.responseBody.write("event: playback\ndata: ${events.take()}\n\n".toByteArray()); call.responseBody.flush() }
+                else call.responseBody.use { it.write((if (call.requestURI.path == "/api/playback") song(1_000) else "{}").toByteArray()) }
+            }
+            start()
+        }
+        val scope = CoroutineScope(Dispatchers.Default)
+        val relay = Relay(RufinClient(object : SignInStore {
+            override var signIn: SignIn? = SignIn.Token("t")
+            override val address = "http://127.0.0.1:${rufin.address.port}"
+        }), object : Host {
+            override val volume = null
+            override val rufinInstalled = true
+            override fun wake() = Unit
+            override fun release() = Unit
+            override fun shrink(image: ByteArray, size: Int) = null
+        }, scope)
+        fun ask(since: Long = 0, wait: Long = 5_000) = runBlocking { relay.handle(Request.Watch(since, wait)) } as Reply.Current
+        val first = ask()
+        assertTrue("asked in between, it may trail", first.rough)
+        events.put(song(5_000))
+        val second = ask(first.state.revision)
+        assertTrue(!second.rough); assertTrue("${second.state.playback.positionMs}", second.state.playback.positionMs in 5_000..5_200)
+        Thread.sleep(400); events.put(song(5_000, "0.7"))
+        val third = ask(second.state.revision)
+        assertEquals(0.7f, third.state.playback.volume); assertTrue("${third.state.playback.positionMs}", third.state.playback.positionMs in 5_390..5_700)
+        val waited = ask(third.state.revision, 600)
+        assertTrue("${waited.heldMs}", waited.heldMs!! in 590..900)
+        relay.close(); scope.cancel(); rufin.stop(0)
+    }
 }

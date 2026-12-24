@@ -50,8 +50,10 @@ data class Remote(
     val trouble: Trouble? = null,
     /** The paired device that is controlled; the phone when null. */
     val target: String? = null,
-    /** When [state] came, on the watch's own clock: the two clocks never have to agree. */
+    /** When [state] was true, on the watch's own clock: the two clocks never have to agree. */
     val at: Long = 0,
+    /** By how much [at] may be off, as nobody can tell how a message's time splits between the way there and back. */
+    val blur: Long = 0,
     /** The volume last set for a paired device. Rufin Connect doesn't say what it is before that. */
     val peerVolume: Map<String, Float> = emptyMap(),
     /** Where the song of a paired device is, once the person tapped the line of its lyrics that is sung. */
@@ -95,7 +97,20 @@ data class Remote(
         val (old, new) = (before.state ?: return true) to (state ?: return true)
         fun Remote.phonePosition() = copy(target = null).position(at)
         val drift = abs(phonePosition() - before.copy(target = null).position(at))
-        return drift > DRIFT || new.copy(playback = new.playback.copy(positionMs = old.playback.positionMs)) != old || copy(state = before.state, at = before.at) != before
+        return drift > DRIFT || new.copy(playback = new.playback.copy(positionMs = old.playback.positionMs)) != old || copy(state = before.state, at = before.at, blur = before.blur) != before
+    }
+
+    /**
+     * This with the position of [before] when that one is known at least as well and the two may well be the same. A
+     * message that was long under way would otherwise move the lyrics.
+     */
+    fun steadiedBy(before: Remote): Remote {
+        val (old, new) = (before.state?.playback ?: return this) to (state ?: return this)
+        fun Playback.moves() = status == Status.Playing && !loading
+        if (!old.moves() || !new.playback.moves() || old.uri != new.playback.uri || old.title != new.playback.title || before.blur > blur) return this
+        val expected = before.copy(target = null).position(at)
+        if (abs(expected - new.playback.positionMs) > before.blur + blur + DRIFT) return this
+        return copy(state = new.copy(playback = new.playback.copy(positionMs = expected)), blur = before.blur)
     }
 
     fun position(now: Long): Long = playback.run {
@@ -107,7 +122,7 @@ data class Remote(
         const val WATCH = "watch"
 
         /** How far off a position may be before it is set right. */
-        private const val DRIFT = 300L
+        private const val DRIFT = 100L
     }
 }
 
@@ -179,9 +194,16 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
     /** Follows the phone for as long as it runs, which is while the app shows. */
     suspend fun follow(ambient: StateFlow<Boolean>) {
         var failed = 0
+        // How well the position was known when more questions last didn't help.
+        var settled = 0L
         while (true) {
             val since = remote.value.takeIf { it.trouble == null }?.state?.revision ?: 0
             read(Request.Watch(since, WAIT))
+            // The answer to a long wait finds the radio asleep and comes late. One right after it is quick, and tells the time better.
+            repeat(SHARPEN_TRIES) {
+                if (!ambient.value && remote.value.run { trouble == null && !onWatch && blur > SHARP && blur != settled && state?.playback?.status == Status.Playing }) read(Request.Watch())
+            }
+            settled = remote.value.blur
             val lost = remote.value.trouble != null
             failed = if (lost) failed + 1 else 0
             if (lost) delay(if (failed > GAP_TRIES && !ambient.value) SELDOM_RETRY else RETRY)
@@ -196,7 +218,13 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
 
     private suspend fun read(request: Request.Watch) = try {
         val actsBefore = acts
-        val told = (link.get(request) as Reply.Current).state
+        val sent = clock()
+        val reply = link.get(request) as Reply.Current
+        val told = reply.state
+        // What the phone didn't hold the question for was spent on the way, there and back.
+        val arrived = clock()
+        val way = reply.heldMs?.let { (arrived - sent - it).coerceAtLeast(0) / 2 } ?: 0
+        val blur = if (reply.rough) maxOf(way, ROUGH) else way
         remote.update {
             // Nothing new, and from before the last tap: what that tap showed stays.
             if (acts != actsBefore && told.revision == it.state?.revision) return@update it.copy(trouble = null)
@@ -204,7 +232,7 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
             val turned = it.state?.playback?.volume?.takeIf { clock() - turnedAt < VOLUME_SETTLES }
             val state = if (turned == null || told.playback.volume == null) told else told.copy(playback = told.playback.copy(volume = turned))
             // A device that left the profile can't be the one controlled.
-            val now = it.copy(state = state, trouble = null, at = clock(), target = it.target?.takeIf { id -> id == Remote.WATCH || state.peers.any { peer -> peer.id == id } }).placed(clock())
+            val now = it.copy(state = state, trouble = null, at = arrived - way, blur = blur, target = it.target?.takeIf { id -> id == Remote.WATCH || state.peers.any { peer -> peer.id == id } }).placed(clock()).steadiedBy(it)
             // What says the same as before is left as it is, so nothing is drawn again for it.
             if (now.tellsMoreThan(it)) now else it
         }
@@ -240,7 +268,10 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
     private fun guess(change: Playback.() -> Playback): (Remote) -> Remote = { remote ->
         remote.state?.let { state ->
             val here = state.playback.copy(positionMs = remote.copy(target = null).position(clock()))
-            remote.copy(state = state.copy(playback = here.change()), at = clock())
+            val changed = here.change()
+            // The phone does it a moment later, so what it tells next counts more.
+            val moved = changed.positionMs != here.positionMs || changed.status != here.status
+            remote.copy(state = state.copy(playback = changed), at = clock(), blur = if (moved) maxOf(remote.blur, ROUGH) else remote.blur)
         } ?: remote
     }
 
@@ -271,10 +302,13 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
     /** Goes to the line of the lyrics that starts at [ms]. On a paired device that also tells where its song is. */
     fun sing(ms: Long) {
         val peer = remote.value.peer ?: return seekTo(ms)
-        fun here(it: Remote) = it.song?.let { song -> it.copy(place = Place(song, ms, clock(), it.sings)) } ?: it
-        act(::here) {
+        fun here(it: Remote, since: Long = clock()) = it.song?.let { song -> it.copy(place = Place(song, ms, since, it.sings)) } ?: it
+        act({ here(it) }) {
+            val sent = clock()
             link.get(Request.Do(Command.SeekTo(ms), peer.id))
-            remote.update { if (it.peer?.id == peer.id) here(it) else it }
+            // The device went there about halfway between the tap and the answer.
+            val there = (sent + clock()) / 2
+            remote.update { if (it.peer?.id == peer.id) here(it, there) else it }
         }
     }
 
@@ -581,6 +615,12 @@ class RemoteModel(private val link: PhoneLink, val settings: Settings, val pins:
 
     private companion object {
         const val WAIT = 10_000L
+
+        /** A position known this well needs no second question. */
+        const val SHARP = 150L
+        const val SHARPEN_TRIES = 2
+        /** How far a position may be off that Rufin noted a while ago, or that is a guess. */
+        const val ROUGH = 500L
 
         /** How often a phone that doesn't answer is asked again soon. */
         const val GAP_TRIES = 4

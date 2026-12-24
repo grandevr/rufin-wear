@@ -24,7 +24,8 @@ import kotlinx.serialization.json.jsonObject
 /** Follows Rufin's event streams while a watch asks for the state, and stops when it no longer does. */
 internal class StateTracker(private val client: RufinClient, private val host: Host, private val scope: CoroutineScope) {
     /** What was read last: the state with the moment its position was true, or why there is none. */
-    private data class Known(val state: State?, val at: Long, val problem: Reply.Failed?)
+    private data class Known(val state: State?, val at: Long, val problem: Reply.Failed?,
+        /** The position as Rufin told it and when that was new, and whether it may be from a while before [at]. */ val told: Long? = null, val toldAt: Long = 0, val rough: Boolean = false)
 
     private val known = MutableStateFlow(Known(null, 0, null))
     private var job: Job? = null
@@ -110,6 +111,7 @@ internal class StateTracker(private val client: RufinClient, private val host: H
     fun outputChanged() { outputChecks.trySend(Unit) }
 
     suspend fun next(since: Long, waitMs: Long): Reply {
+        val asked = now()
         // Without a state yet, the first read decides: it takes the time a sleeping Rufin needs to start.
         val patience = if (known.value.state == null && known.value.problem == null) maxOf(waitMs, FIRST_WAIT) else waitMs
         withTimeoutOrNull(patience.coerceAtMost(MAX_WAIT)) {
@@ -118,7 +120,7 @@ internal class StateTracker(private val client: RufinClient, private val host: H
         val current = known.value
         current.problem?.let { return it }
         val state = current.state ?: return failed(Unreachable(IllegalStateException("No state yet")), host)
-        return Reply.Current(state.copy(playback = state.playback.at(current.at)))
+        return Reply.Current(state.copy(playback = state.playback.at(current.at)), now() - asked, current.rough)
     }
 
     /** The playback as it is now, when its position was true at [then]. */
@@ -153,7 +155,8 @@ internal class StateTracker(private val client: RufinClient, private val host: H
         val connect = asked.await()
         val (offersOutputs, casting) = offered.await()
         val playback = client.get("/api/playback")
-        update(true) { it.with(playback).with(connect, Unit).copy(outputs = offersOutputs).let { s -> s.copy(playback = s.playback.copy(castingTo = casting)) } }
+        // Rufin renews it twice a second, so asked in between it is a little old.
+        update(true, rough = true) { it.with(playback).with(connect, Unit).copy(outputs = offersOutputs).let { s -> s.copy(playback = s.playback.copy(castingTo = casting)) } }
         started()
         val children = listOf(
             launch { followPlayback() },
@@ -210,23 +213,29 @@ internal class StateTracker(private val client: RufinClient, private val host: H
 
     /** Takes a change in, whose position is of now when [played]; the revision moves only when the watch would show something else. */
     @Synchronized
-    private fun update(played: Boolean = false, change: (State) -> State) {
+    private fun update(played: Boolean = false, rough: Boolean = false, change: (State) -> State) {
         val before = known.value
         val old = before.state ?: State(revision = FIRST_REVISION.also { lastRevision = maxOf(lastRevision, it) })
         val at = now()
         val changed = change(old)
-        // A change that brought no new playback keeps the position it had.
-        val fresh = if (!played && before.state != null) changed.copy(playback = changed.playback.at(before.at)) else changed
+        // A change that brought no new playback keeps the position it had. So does one that repeats the last position of a
+        // song that plays on: Rufin tells of other changes with the position it noted before.
+        val repeated = played && before.state != null && changed.playback.positionMs == before.told && old.playback.moves() && changed.playback.moves() && changed.playback.uri == old.playback.uri &&
+            at - before.toldAt < RENEWED
+        val told = if (played) changed.playback.positionMs else before.told
+        val fresh = if ((!played || repeated) && before.state != null) changed.copy(playback = changed.playback.at(before.at)) else changed
         val phone = host.volume?.takeIf { fresh.playback.castingTo == null }
         val next = if (phone == null) fresh else fresh.copy(playback = fresh.playback.copy(volume = phone.level.value))
         val expected = old.playback.at(before.at).positionMs
         val moved = abs(expected - next.playback.positionMs) > JUMP
         val same = before.state != null && !moved && next.still() == old.still()
         val revision = if (same) old.revision else ++lastRevision
-        known.value = Known(next.copy(revision = revision), at, null)
+        known.value = Known(next.copy(revision = revision), at, null, told, if (played && !repeated) at else before.toldAt, if (played && !repeated) rough && next.playback.moves() else before.rough)
     }
 
     private var lastRevision = 0L
+
+    private fun Playback.moves() = status == Status.Playing && !loading
 
     private fun State.still() = copy(revision = 0, playback = playback.copy(positionMs = 0))
 
@@ -245,7 +254,10 @@ internal class StateTracker(private val client: RufinClient, private val host: H
         const val START_ATTEMPTS = 8
         const val FIRST_WAIT = 9_000L
         const val MAX_WAIT = 20_000L
-        const val JUMP = 1_500L
+        /** How far off the watch's idea of the position may be before it is told: lyrics show even a little. */
+        const val JUMP = 200L
+        /** Within this Rufin notes a new position while a song plays; one that stands longer is stuck. */
+        const val RENEWED = 800L
         const val QUEUE_WAIT = 1_500L
         const val OUTPUT_PAUSE = 2_000L
     }

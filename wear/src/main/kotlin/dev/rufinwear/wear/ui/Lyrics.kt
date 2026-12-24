@@ -200,7 +200,7 @@ private suspend fun LazyListState.center(index: Int) {
     animateScrollBy(row.offset + row.size / 2f - (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2f)
 }
 
-/** The way from the phone takes a moment, and so does the eye. */
+/** The line takes a moment to move to the middle, and so does the eye. */
 private const val AHEAD = 150L
 private const val HOLD = 3_000L
 private const val PAUSE = 4_000L
