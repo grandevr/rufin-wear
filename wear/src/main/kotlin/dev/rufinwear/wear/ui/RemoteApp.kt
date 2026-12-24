@@ -64,8 +64,13 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
     // The library, the player, and what a swipe to the left opens.
     val pager = rememberPagerState(PLAYER) { 3 }
     val scope = rememberCoroutineScope()
+    // The screen pulled over the player, and the way it came.
+    var sheet by rememberSaveable { mutableStateOf<Swipe?>(null) }
+    var fromTop by rememberSaveable { mutableStateOf(false) }
 
     fun toPlayer() {
+        // Also a screen the menu led to goes back to the player itself, not to the menu over it.
+        sheet = null
         navigation.popBackStack(HOME, false)
         scope.launch { pager.scrollToPage(PLAYER) }
     }
@@ -82,9 +87,6 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
         AppScaffold {
             SwipeDismissableNavHost(navigation, HOME) {
                 composable(HOME) {
-                    // The screen pulled over the player, and the way it came.
-                    var sheet by rememberSaveable { mutableStateOf<Swipe?>(null) }
-                    var fromTop by rememberSaveable { mutableStateOf(false) }
                     fun close() { sheet = null }
                     fun open(swipe: Swipe, top: Boolean) { fromTop = top; sheet = swipe }
                     /** What a swipe opens, as a screen of its own. */
@@ -154,6 +156,8 @@ private fun Home(model: RemoteModel, remote: Remote, cover: ImageBitmap?, seed: 
     }
     val trouble = remote.trouble
     if (lost) return RemoteTheme(seed) { ScreenScaffold { if (trouble == null) Busy() else TroubleMessage(trouble, model::openOnPhone) } }
+    // A drag to the library and back moves the pager too, but never shows the page on the other side.
+    val seen by remember(pager) { derivedStateOf { pager.currentPage > PLAYER || pager.targetPage > PLAYER || (pager.currentPage == PLAYER && pager.currentPageOffsetFraction > 0f) } }
     HorizontalPagerScaffold(pager, pageIndicator = if (ambient) null else ({ androidx.wear.compose.material3.HorizontalPageIndicator(pager) })) {
         // The library is ready before the first swipe to it, which a watch would otherwise stutter or miss.
         HorizontalPager(pager, beyondViewportPageCount = 1) { page ->
@@ -163,7 +167,7 @@ private fun Home(model: RemoteModel, remote: Remote, cover: ImageBitmap?, seed: 
                         LIBRARY -> LibraryPage({ node, title -> browse(node, title, "") }, { browse(Node.Search, "Search", it) }, settings)
                         PLAYER -> ScreenScaffold { PlayerPage(model, remote, cover, ambient, actions) }
                         // Only once it comes into view: lyrics keep the screen on and a queue reads from the phone.
-                        else -> if (pager.currentPage == page || pager.targetPage == page || pager.isScrollInProgress) left()
+                        else -> if (seen) left()
                     }
                 }
             }
