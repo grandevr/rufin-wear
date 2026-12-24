@@ -53,6 +53,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.TouchInjectionScope
+import androidx.compose.ui.test.swipeRight
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -151,6 +154,26 @@ class LyricsScreenTest(private val size: Int) {
         awaitLit("And I can hear the water breathing"); shot("lyrics")
         tap("Slow tide, carry me home"); awaitLit("Slow tide, carry me home")
         assertEquals(Request.Do(Command.SeekTo(55_000)), phone.last<Request.Do>())
+    }
+
+    @Test fun `only lyrics that are shown keep the screen on`() {
+        val phone = Phone(); phone.state = phone.state.copy(playback = phone.state.playback.copy(status = Status.Playing, durationMs = 900_000))
+        show(phone); await("Slow Tide")
+        fun on() = (ui.onAllNodes(isRoot()).onFirst().fetchSemanticsNode().root as ViewRootForTest).view.keepScreenOn
+        fun touch(how: TouchInjectionScope.() -> Unit) { ui.onAllNodes(isRoot()).onFirst().performTouchInput(how); ui.waitForIdle() }
+        repeat(3) { Thread.sleep(300); ui.waitForIdle() }
+        assertFalse("the player", on())
+        // The lyrics peek in beside the player while a finger rests on it.
+        touch { down(center); repeat(10) { moveBy(Offset(width * 0.03f, 0f)) } }
+        await("One by one"); assertFalse("they only peek in", on())
+        touch { up() }
+        touch { swipeRight(startX = width * 0.2f, endX = width * 0.95f) }
+        until("the lyrics") { on() }
+        touch { swipeLeft(startX = width * 0.9f, endX = width * 0.1f) }
+        until("the player again") { !on() }
+        press("Lyrics"); until("as a screen of their own") { on() }
+        ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        until("back from there") { !on() }
     }
 
     @Test fun `another song brings its own lyrics, also when Rufin is still at the old one`() {

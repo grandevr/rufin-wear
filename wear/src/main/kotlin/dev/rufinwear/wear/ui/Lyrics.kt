@@ -19,11 +19,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -59,9 +61,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
-/** The words of what plays. Timed ones move along with the song, and a tap on a line goes there. */
+/**
+ * The words of what plays. Timed ones move along with the song, and a tap on a line goes there. They keep the screen on
+ * only while they are [inView].
+ */
 @Composable
-fun LyricsScreen(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient: Boolean) {
+fun LyricsScreen(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient: Boolean, inView: () -> Boolean = { true }) {
     val song = remote.song
     var lyrics by remember(song) { mutableStateOf(song?.let(model::lyricsAtHand)) }
     var trouble by remember(song) { mutableStateOf<Trouble?>(null) }
@@ -85,7 +90,7 @@ fun LyricsScreen(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambien
         else -> {
             if (cover != null && !ambient) Backdrop(cover, 0.72f)
             // Each song starts at its own top.
-            androidx.compose.runtime.key(song) { Lines(model, remote, shown, ambient) }
+            androidx.compose.runtime.key(song) { Lines(model, remote, shown, ambient, inView) }
         }
     }
 }
@@ -118,7 +123,7 @@ internal fun List<LyricLine>.rows(): List<LyricLine> = filterIndexed { index, li
 }
 
 @Composable
-private fun Lines(model: RemoteModel, remote: Remote, lyrics: Reply.Lyrics, ambient: Boolean) {
+private fun Lines(model: RemoteModel, remote: Remote, lyrics: Reply.Lyrics, ambient: Boolean, inView: () -> Boolean) {
     val lines = remember(lyrics) { lyrics.lines.rows() }
     val timed = remember(lines) { lines.any { it.startMs != null } }
     val follows = timed && remote.lyricsPosition(model.clock()) != null
@@ -145,7 +150,9 @@ private fun Lines(model: RemoteModel, remote: Remote, lyrics: Reply.Lyrics, ambi
         try { list.center(sung.line.coerceAtLeast(0) + header) } finally { moving = false }
     }
     val view = LocalView.current
-    val awake = follows && remote.playback.status == Status.Playing && model.settings.lyricsAwake
+    val onTop by rememberUpdatedState(inView)
+    val lit by remember { derivedStateOf { onTop() } }
+    val awake = lit && follows && remote.playback.status == Status.Playing && model.settings.lyricsAwake
     DisposableEffect(view, awake) { view.keepScreenOn = awake; onDispose { view.keepScreenOn = false } }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {

@@ -102,7 +102,8 @@ fun RemoteApp(model: RemoteModel, ambient: Boolean, navigation: NavHostControlle
                         // Rufin Connect doesn't tell another device's queue.
                         when (if (swipe == Swipe.Queue && remote.peer != null) Swipe.Menu else swipe) {
                             Swipe.Queue -> QueueScreen(model, remote.playing, over, ::back)
-                            Swipe.Lyrics -> LyricsScreen(model, remote, cover.value?.image, dimmed.value)
+                            // Beside the player it has to be the page that is shown, not one that is still made or peeks in.
+                            Swipe.Lyrics -> LyricsScreen(model, remote, cover.value?.image, dimmed.value) { over || pager.settledPage < PLAYER && pager.currentPage < PLAYER && sheet == null }
                             Swipe.Menu -> MoreScreen(model, remote, { go(QUEUE) }, { go(LYRICS) }, { go(DEVICES) }, { go(SETTINGS) }, ::addTo, ::back)
                             Swipe.Devices -> DevicesScreen(model, remote, { go(SAVED) }, ::back)
                         }
@@ -167,7 +168,7 @@ private fun Home(model: RemoteModel, remote: Remote, cover: ImageBitmap?, seed: 
         if (trouble == null) Busy() else TroubleMessage(trouble, model::openOnPhone, saved.takeIf { model.saved.contents.value.lists.isNotEmpty() })
     } }
     // A drag to the library and back moves the pager too, but never shows the page on the other side.
-    val seen by remember(pager) { derivedStateOf { pager.currentPage < PLAYER || pager.targetPage < PLAYER || (pager.currentPage == PLAYER && pager.currentPageOffsetFraction < 0f) } }
+    val seen by remember(pager) { derivedStateOf { pager.currentPage < PLAYER || pager.targetPage < PLAYER || (pager.currentPage == PLAYER && pager.currentPageOffsetFraction < -SLIVER) } }
     // Read while the library is out of view, so no cover changes under the finger. A dimmed screen needs none until it's lit again.
     val away = pager.settledPage != LIBRARY
     val album = remote.state?.playback?.run { album to title.isEmpty() }
@@ -211,6 +212,9 @@ private fun Notice(model: RemoteModel, seed: State<Color?>) {
         }
     } }
 }
+
+/** What a page may stand off its place once a swipe has come to rest. */
+private const val SLIVER = 0.01f
 
 private const val LIBRARY = 2
 private const val PLAYER = 1

@@ -1,4 +1,8 @@
-### New
+### Fixed
+
+- **The player no longer keeps your watch's screen on.** Only the lyrics do, while you're looking at them.
+
+### New in 0.9.0
 
 - **Save music to your watch from everywhere Rufin plays it.** Besides Navidrome and other Subsonic servers, this now works with Jellyfin, Emby and Plex, with WebDAV and SMB shares, and with the music on your phone.
 - **Listen without your phone** in the phone app asks only for what your music needs: a password, a tap, or permission to read your music. Plex allows this only with Plex Pass.
