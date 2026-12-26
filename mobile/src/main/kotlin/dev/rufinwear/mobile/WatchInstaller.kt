@@ -58,8 +58,8 @@ enum class Need {
     Code,
     /** The code, and the address next to it. */
     CodeAndAddress,
-    /** Where the watch is, now that it is paired: another port than the one for pairing. */
-    AddressOncePaired,
+    /** Nothing to type: the watch is paired but takes no connection, which turning wireless debugging off and on again helps. */
+    Restart,
 }
 
 /** An address and port, as the watch shows them. */
@@ -122,6 +122,9 @@ class WatchInstaller(private val context: Context, private val scope: CoroutineS
     /** Where a watch is that turned this phone down, to go on there once it is paired. */
     private var unpaired: Address? = null
 
+    /** The host that was paired last, to look for its port there should it not announce itself. */
+    private var pairedHost: String? = null
+
     /**
      * Starts with nothing, and asks for what turns out to be missing: a pairing [code] if the watch doesn't know this
      * phone, and the [address] the watch shows if it isn't found on the network.
@@ -151,28 +154,32 @@ class WatchInstaller(private val context: Context, private val scope: CoroutineS
                 return Install.Asks(if (typed == null) Need.Code else Need.CodeAndAddress, "Pairing didn't work. The watch shows a new code each time, so check that you have the latest one.")
             }
             letIn()
+            pairedHost = pairing.host
             state.value = Install.Working("Connecting…")
             unpaired?.takeIf { it.host == pairing.host }
                 // One whose address had to be typed most likely doesn't announce itself for this either.
                 ?: withTimeoutOrNull(if (typed == null) ROUND else GLANCE) { nearby.connectable(pairing.host) }
                 ?: nearby.open(pairing.host).firstOrNull { it != pairing && answers(it) }
-                ?: return Install.Asks(Need.AddressOncePaired)
+                ?: return Install.Asks(Need.Restart)
         }
-        return reach(paired)
+        return reach(paired, Install.Asks(Need.Restart))
     }
 
     /**
-     * Installs on the watch at [typed], or on the one the network has. A watch that is locked or asleep may be slow to
+     * Installs on the watch at [at], or on the one the network has. A watch that is locked or asleep may be slow to
      * show up, to let this phone in or to answer at all, so this goes on trying for a while before it asks for anything.
+     * [unreached] is what comes of it if nothing answers at a given address.
      */
-    private suspend fun reach(typed: Address?): Install {
+    private suspend fun reach(at: Address?, unreached: Install = Install.Asks(Need.Address, NOT_REACHED, fresh = false)): Install {
         unpaired = null
         var refused = 0
         // A watch that never met this phone needs pairing whether it is found or not, so there is less to wait for.
         val met = known()
         val end = System.nanoTime() + (if (met) patience else minOf(patience, FIRST)) * 1_000_000
         while (true) {
-            val watch = typed ?: look().use { withTimeoutOrNull(ROUND) { it.connectable() } }
+            val watch = at ?: look().use { nearby ->
+                withTimeoutOrNull(ROUND) { nearby.connectable() } ?: pairedHost?.let { host -> nearby.open(host).firstOrNull { answers(it) } }
+            }
             if (watch != null) try {
                 val kind = ask(watch)
                 letIn()
@@ -187,7 +194,7 @@ class WatchInstaller(private val context: Context, private val scope: CoroutineS
                 }
             } catch (failure: Unanswered) { Log.w("RufinWear", "The watch can't be reached", failure) }
             if (System.nanoTime() >= end) return when {
-                typed != null -> Install.Asks(Need.Address, NOT_REACHED, fresh = false)
+                at != null -> unreached
                 met -> Install.Asks(Need.Watch)
                 else -> Install.Asks(Need.CodeAndAddress, NOT_FOUND)
             }

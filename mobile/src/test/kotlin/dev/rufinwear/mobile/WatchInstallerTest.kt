@@ -34,7 +34,7 @@ class WatchInstallerTest {
     }
 
     /** The network: what a search for a watch, or for one that shows a code, finds. */
-    private inner class Network(var watch: Address? = null, var pairing: Address? = null, val open: List<Address> = emptyList()) : Nearby {
+    private inner class Network(var watch: Address? = null, var pairing: Address? = null, var open: List<Address> = emptyList()) : Nearby {
         override suspend fun connectable(host: String?) = watch?.takeIf { host == null || it.host == host }
         override suspend fun pairing() = pairing
         override suspend fun open(host: String) = open.filter { it.host == host }
@@ -82,15 +82,25 @@ class WatchInstallerTest {
         assertEquals(listOf("pair 123456", "install 3 on 192.168.1.20:37123"), done)
     }
 
-    @Test fun `a watch that isn't found after pairing is asked for`() {
-        val installer = installer(Stranger())
-        assertEquals(Install.Asks(Need.AddressOncePaired), installer.run("123456", "192.168.1.20:41447"))
-        assertEquals(Install.Done, installer.run(address = "192.168.1.20:37123"))
+    @Test fun `a paired watch that takes no connection has to be restarted, and is then found by itself`() {
+        val network = Network(open = listOf(Address("192.168.1.20", 41447)))
+        val installer = installer(Stranger(), network)
+        assertEquals(Install.Asks(Need.Restart), installer.run("123456", "192.168.1.20:41447"))
+        network.open = listOf(Address("192.168.1.20", 37123))
+        assertEquals(Install.Done, installer.run())
+        assertEquals(listOf("pair 123456", "install 3 on 192.168.1.20:37123"), done)
+    }
+
+    @Test fun `a watch that is found after pairing but doesn't answer has to be restarted too`() {
+        val stuck = object : Device() { override suspend fun kind(at: Address): String = throw IOException("refused") }
+        val installer = installer(stuck, Network(Address("192.168.1.20", 37123), Address("192.168.1.20", 41447)))
+        assertEquals(Install.Asks(Need.Restart), installer.run("123456"))
     }
 
     @Test fun `a watch that never met this phone and isn't found can be paired right away`() {
         val watch = Stranger()
-        val installer = installer(watch, Network(open = listOf(Address("192.168.1.20", 41447), Address("192.168.1.20", 40000), Address("192.168.1.20", 37123))), patience = 0, known = false)
+        val network = Network(open = listOf(Address("192.168.1.20", 41447), Address("192.168.1.20", 40000), Address("192.168.1.20", 37123)))
+        val installer = installer(watch, network, patience = 0, known = false)
         val asks = installer.run() as Install.Asks
         assertEquals(Need.CodeAndAddress, asks.need)
         assertTrue(asks.problem!!.startsWith("Couldn't find your watch by itself"))
@@ -98,6 +108,7 @@ class WatchInstallerTest {
         assertEquals(Install.Done, installer.run("123456", "192.168.1.20:41447"))
         assertEquals(listOf("pair 123456", "install 3 on 192.168.1.20:40000"), done)
         // From then on it is only slow to answer.
+        network.open = emptyList()
         assertEquals(Install.Asks(Need.Watch), installer.run())
     }
 
