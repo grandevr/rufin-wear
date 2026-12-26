@@ -3,6 +3,8 @@ package dev.rufinwear.mobile
 import com.flyfish233.crypto.spake2.Spake2Context
 import com.flyfish233.crypto.spake2.Spake2Role
 import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
 import javax.net.ssl.SSLProtocolException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +26,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = android.app.Application::class)
 class WatchInstallerTest {
     private val done = mutableListOf<String>()
+    private var met = false
     private open inner class Device(private val kind: String = "nosdcard,watch") : Adb {
         override suspend fun pair(at: Address, code: String) { done += "pair $code" }
         override suspend fun kind(at: Address) = kind
@@ -31,9 +34,10 @@ class WatchInstallerTest {
     }
 
     /** The network: what a search for a watch, or for one that shows a code, finds. */
-    private inner class Network(var watch: Address? = null, var pairing: Address? = null) : Nearby {
+    private inner class Network(var watch: Address? = null, var pairing: Address? = null, val open: List<Address> = emptyList()) : Nearby {
         override suspend fun connectable(host: String?) = watch?.takeIf { host == null || it.host == host }
         override suspend fun pairing() = pairing
+        override suspend fun open(host: String) = open.filter { it.host == host }
         override fun close() = Unit
     }
 
@@ -44,8 +48,8 @@ class WatchInstallerTest {
         override suspend fun kind(at: Address): String = if (paired) super.kind(at) else throw NotPaired(IOException("closed"))
     }
 
-    private fun installer(device: Adb, network: Nearby = Network(), patience: Long = if (device is Stranger) 20_000 else 0) =
-        WatchInstaller(RuntimeEnvironment.getApplication(), CoroutineScope(Dispatchers.Default), device, { network }, patience = patience) { ByteArray(3) }
+    private fun installer(device: Adb, network: Nearby = Network(), patience: Long = if (device is Stranger) 20_000 else 0, known: Boolean = true) =
+        WatchInstaller(RuntimeEnvironment.getApplication(), CoroutineScope(Dispatchers.Default), device, { network }, known = { known || met }, letIn = { met = true }, patience = patience) { ByteArray(3) }
 
     private fun WatchInstaller.run(code: String = "", address: String = ""): Install = runBlocking {
         start(code, address)
@@ -82,6 +86,39 @@ class WatchInstallerTest {
         val installer = installer(Stranger())
         assertEquals(Install.Asks(Need.AddressOncePaired), installer.run("123456", "192.168.1.20:41447"))
         assertEquals(Install.Done, installer.run(address = "192.168.1.20:37123"))
+    }
+
+    @Test fun `a watch that never met this phone and isn't found can be paired right away`() {
+        val watch = Stranger()
+        val installer = installer(watch, Network(open = listOf(Address("192.168.1.20", 41447), Address("192.168.1.20", 40000), Address("192.168.1.20", 37123))), patience = 0, known = false)
+        val asks = installer.run() as Install.Asks
+        assertEquals(Need.CodeAndAddress, asks.need)
+        assertTrue(asks.problem!!.startsWith("Couldn't find your watch by itself"))
+        // Its other port is found without its announcement.
+        assertEquals(Install.Done, installer.run("123456", "192.168.1.20:41447"))
+        assertEquals(listOf("pair 123456", "install 3 on 192.168.1.20:40000"), done)
+        // From then on it is only slow to answer.
+        assertEquals(Install.Asks(Need.Watch), installer.run())
+    }
+
+    @Test fun `what else is open on the watch is passed over`() {
+        val watch = object : Device() {
+            override suspend fun kind(at: Address): String = if (at.port == 37123) super.kind(at) else throw IOException("no ADB")
+        }
+        val installer = installer(watch, Network(open = listOf(Address("192.168.1.20", 40000), Address("192.168.1.20", 37123))))
+        assertEquals(Install.Done, installer.run("123456", "192.168.1.20:41447"))
+        assertEquals("install 3 on 192.168.1.20:37123", done.last())
+    }
+
+    @Test fun `open ports are found among all that could be`() {
+        ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { server ->
+            val port = server.localPort
+            val started = System.nanoTime()
+            val found = runBlocking { openPorts("127.0.0.1") }
+            println("searched all ports in ${(System.nanoTime() - started) / 1_000_000} ms")
+            assertTrue("$port in $found", Address("127.0.0.1", port) in found)
+        }
+        runBlocking { assertEquals(emptyList<Address>(), openPorts("127.0.0.1", 1..3)) }
     }
 
     @Test fun `nothing is installed on what is no watch, or can't be reached`() {

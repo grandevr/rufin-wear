@@ -439,7 +439,8 @@ private fun InstallStep(watch: Watch, waiting: Boolean, install: Install, start:
         need == Need.Watch -> "Your watch didn't answer. Unlock it and open Wireless debugging there. Check that it's still on, as it turns off when the watch leaves the Wi-Fi, and that your phone is on the same Wi-Fi. Then try again."
         need == Need.Address -> "Type the IP address and port that the watch shows under Wireless debugging."
         need == Need.AddressOncePaired -> "Your watch is paired. Now go back one screen on the watch and type the IP address and port you see there."
-        else -> "Your watch needs to be paired with this phone once. On the watch, under Wireless debugging, tap Pair new device and type the code it shows."
+        else -> "Your watch needs to be paired with this phone once. On the watch, under Wireless debugging, tap Pair new device and type the code it shows." +
+            if (need == Need.CodeAndAddress) " Keep it open there, and check that both are on the same Wi-Fi." else ""
     }) {
         val asksCode = need == Need.Code || need == Need.CodeAndAddress
         val asksAddress = need != null && need != Need.Code && need != Need.Watch
@@ -454,9 +455,13 @@ private fun InstallStep(watch: Watch, waiting: Boolean, install: Install, start:
             Text(when { asksCode -> "Pair and ${action.lowercase()}"; need == Need.Watch || need == Need.Address && address.isBlank() -> "Try again"; else -> action })
         }
         if (!working) when {
-            need == Need.Watch -> TextButton({ need = Need.Address }) { Text("Connect another way") }
+            need == Need.Watch -> {
+                TextButton({ need = Need.CodeAndAddress }) { Text("Pair with a code") }
+                TextButton({ need = Need.Address }) { Text("Type the watch's address") }
+            }
             // Should the watch's refusal get lost on the way.
             need == Need.Address -> TextButton({ need = Need.Code; address = "" }) { Text("Enter a pairing code") }
+            need == Need.CodeAndAddress -> TextButton({ need = Need.Address; code = ""; address = "" }) { Text("Already paired? Try without a code") }
             asksCode -> TextButton({ start("", "") }) { Text("Already paired? Try without a code") }
         }
         if (install is Install.Working) Text(install.step, style = MaterialTheme.typography.bodyMedium)
