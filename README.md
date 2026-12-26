@@ -23,7 +23,7 @@ You need Rufin on your Android phone and a watch with Wear OS 3 or later.
 2. In Rufin, open the **Controller** page and turn on **Enable Controller**.
 3. Open Rufin Wear on your phone. It shows a six-digit code.
 4. In Rufin, choose **Approve** next to **Quick Connect** and enter the code.
-5. Back in Rufin Wear, install the watch app: turn on **Wireless debugging** on your watch and tap **Install**. The first time, it asks for a pairing code, which your watch shows under **Pair new device**.
+5. Back in Rufin Wear, install the watch app: turn on **Wireless debugging** on your watch and tap **Install**. The first time, it asks for a pairing code, which your watch shows under **Pair new device**. If it can't find your watch, it also asks for the address next to the code.
 
 Then open Rufin Wear on your watch.
 

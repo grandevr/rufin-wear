@@ -42,7 +42,9 @@ class App : Application() {
     val client by lazy { RufinClient(store) }
     val host by lazy { AndroidHost(this) }
     val version by lazy { packageManager.getPackageInfo(packageName, 0).longVersionCode.toInt() }
-    val installer by lazy { WatchInstaller(this, scope, installed = { store.watchVersion = version }) }
+    val installer by lazy { WatchInstaller(this, scope, installed = { store.watchVersion = version },
+        // Older versions didn't note it, but most watches with the app got it from here.
+        known = { store.watchLetIn || store.watchVersion != 0 }, letIn = { store.watchLetIn = true }) }
     val updates by lazy { Updates(this, scope) }
     val songs by lazy { PhoneSongs(this) }
     val music by lazy { MusicServer(client, store, File(cacheDir, "songs"), scope, songs) }
@@ -70,6 +72,11 @@ class Preferences(context: Context) : SignInStore, MusicStore {
     var watchVersion: Int
         get() = file.getInt("watch-version", 0)
         set(value) { if (value != watchVersion) file.edit { putInt("watch-version", value) } }
+
+    /** Whether a watch ever let this phone in over wireless debugging. */
+    var watchLetIn: Boolean
+        get() = file.getBoolean("watch-let-in", false)
+        set(value) { if (value != watchLetIn) file.edit { putBoolean("watch-let-in", value) } }
     override val address get() = "http://127.0.0.1:$port"
 }
 
