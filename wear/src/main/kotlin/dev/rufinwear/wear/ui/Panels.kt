@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -240,6 +241,11 @@ fun SettingsScreen(settings: Settings) = ListScreen { spec ->
             Text("$seconds s", Modifier.widthIn(min = 52.dp), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
             FilledTonalIconButton({ more?.let { settings.skipSeconds = it } }, enabled = more != null) { Icon(Icons.Rounded.Add, "Longer") }
         }
+    }
+    item {
+        val context = LocalContext.current
+        val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
+        Note("Rufin Wear $version")
     }
 }
 
