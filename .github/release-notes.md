@@ -1,3 +1,5 @@
+**Rufin Wear is now 1.0.** Control Rufin from your watch, follow the lyrics, browse your library, and take your music with you without your phone.
+
 ### New
 
 - **Favorite, shuffle and repeat on the player.** Each has its own switch in the watch app's **Settings**, under **Buttons on the player**. Shuffle is on from the start; turn on the other two if you want them.
