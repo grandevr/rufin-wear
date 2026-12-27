@@ -98,3 +98,7 @@ To get the progress bar and normal seeking, let your phone take charge: open **M
 This is about who controls the music, not where it comes from. It works the same if your devices stream from a server such as Navidrome.
 
 Rufin Wear is an independent project and is not made by the Rufin team.
+
+## License
+
+Rufin Wear is open source under the same license as Rufin, [GPL-3.0-or-later](LICENSE). Its icon is based on [Rufin's icon](https://github.com/rufin-app/rufin) by [Commenter25](https://commenter.cc) and is licensed under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
