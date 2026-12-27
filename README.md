@@ -65,7 +65,7 @@ On the player, swipe to get around:
 
 - Swipe up, right and down can be changed in **Settings**. Swiping left always opens the library.
 - The volume button opens a bar along the edge. Drag or tap it, or turn the crown.
-- In **Settings** you can choose which buttons the player shows. Lyrics and queue start off, as a swipe opens them.
+- In **Settings** you can choose which buttons the player shows. Favorite, shuffle and repeat are among them, and only shuffle starts on. Lyrics and queue start off, as a swipe opens them.
 - Swipe down to leave the queue, or up to leave the playback menu, once you reach the end of the list.
 - In the queue, swipe a song to the left to remove it. You have a few seconds to undo. A shorter swipe shows two buttons: remove it, or move it up.
 - Hold a song in the queue for more, such as playing it next.

@@ -12,8 +12,8 @@ import kotlin.reflect.KProperty
 /** What a swipe on the player can open. A swipe to the left always opens the library, which leads to these settings. */
 enum class Swipe { Queue, Lyrics, Menu, Devices }
 
-/** The buttons under the player. [Continue] is there only while another device is controlled. */
-enum class Button { Devices, Lyrics, Volume, Queue, Menu, Continue }
+/** The buttons under the player. [Continue] is there only while another device is controlled, the last three only while none is. */
+enum class Button { Devices, Lyrics, Volume, Queue, Menu, Continue, Favorite, Shuffle, Repeat }
 
 /** What the person chose on this watch. */
 class Settings(context: Context) {
@@ -34,7 +34,11 @@ class Settings(context: Context) {
 
     private fun readHidden(): Set<Button> {
         val stored = file.getStringSet(HIDDEN, null)
-        if (stored != null) return Button.entries.filter { it.name in stored }.toSet()
+        if (stored != null) {
+            // A button that is newer than what was chosen is as it is for everyone at first.
+            val known = file.getStringSet(KNOWN, null) ?: FIRST
+            return Button.entries.filter { if (it.name in known) it.name in stored else it in UNCHOSEN }.toSet()
+        }
         // Up to 0.6.2 one switch hid the buttons for whatever a swipe opened.
         if (!file.getBoolean(HIDE_ICONS, false)) return UNCHOSEN
         val swiped = swiped()
@@ -50,7 +54,10 @@ class Settings(context: Context) {
 
     fun show(button: Button, shown: Boolean) {
         hidden = if (shown) hidden - button else hidden + button
-        file.edit { putStringSet(HIDDEN, hidden.map { it.name }.toSet()) }
+        file.edit {
+            putStringSet(HIDDEN, hidden.map { it.name }.toSet())
+            putStringSet(KNOWN, Button.entries.map { it.name }.toSet())
+        }
     }
 
     private var skip by mutableIntStateOf(file.getInt(SKIP, 20))
@@ -76,9 +83,12 @@ class Settings(context: Context) {
 
     companion object {
         val SKIPS = listOf(5, 10, 15, 20, 30, 45, 60, 90, 120)
-        private val UNCHOSEN = setOf(Button.Lyrics, Button.Queue)
+        private val UNCHOSEN = setOf(Button.Lyrics, Button.Queue, Button.Favorite, Button.Repeat)
+        /** The buttons there were up to 0.9.4, which didn't keep [KNOWN]. */
+        private val FIRST = setOf("Devices", "Lyrics", "Volume", "Queue", "Menu", "Continue")
         private const val HIDE_ICONS = "hide-icons"
         private const val HIDDEN = "hidden-buttons"
+        private const val KNOWN = "known-buttons"
         private const val LYRICS_AWAKE = "lyrics-awake"
         private const val QUALITY = "quality"
         private const val SKIP = "skip-seconds"

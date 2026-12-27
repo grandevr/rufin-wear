@@ -41,8 +41,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScope
 import androidx.wear.compose.material3.AlertDialog
@@ -50,6 +52,7 @@ import androidx.wear.compose.material3.AlertDialogDefaults
 import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.IconToggleButton
+import androidx.wear.compose.material3.IconToggleButtonDefaults
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.ListSubHeader
 import androidx.wear.compose.material3.MaterialTheme
@@ -58,6 +61,7 @@ import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import dev.rufinwear.protocol.Output
 import dev.rufinwear.protocol.Peer
+import dev.rufinwear.protocol.Playback
 import dev.rufinwear.protocol.Quality
 import dev.rufinwear.protocol.Repeat
 import dev.rufinwear.wear.Remote
@@ -164,11 +168,9 @@ fun MoreScreen(model: RemoteModel, remote: Remote, queue: () -> Unit, lyrics: ()
         }
         item {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
-                if (!remote.onWatch) Toggle(playback.favorite, if (playback.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favorite", playback.uri != null && !playback.live) { model.favorite() }
-                Toggle(playback.shuffle, Icons.Rounded.Shuffle, "Shuffle") { model.shuffle(it) }
-                Toggle(playback.repeat != Repeat.Off, if (playback.repeat == Repeat.One) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat") {
-                    model.repeat(when (playback.repeat) { Repeat.Off -> Repeat.All; Repeat.All -> Repeat.One; Repeat.One -> Repeat.Off })
-                }
+                if (!remote.onWatch) FavoriteToggle(model, playback)
+                ShuffleToggle(model, playback)
+                RepeatToggle(model, playback)
             }
         }
         if (playback.canSeek) item {
@@ -206,9 +208,12 @@ fun SettingsScreen(settings: Settings) = ListScreen { spec ->
     item { ButtonRow(settings, Button.Lyrics, "Lyrics", Icons.Rounded.Lyrics, spec) }
     item { ButtonRow(settings, Button.Volume, "Volume", Icons.AutoMirrored.Rounded.VolumeUp, spec) }
     item { ButtonRow(settings, Button.Queue, "Queue", Icons.AutoMirrored.Rounded.QueueMusic, spec) }
+    item { ButtonRow(settings, Button.Favorite, "Favorite", Icons.Rounded.FavoriteBorder, spec) }
+    item { ButtonRow(settings, Button.Shuffle, "Shuffle", Icons.Rounded.Shuffle, spec) }
+    item { ButtonRow(settings, Button.Repeat, "Repeat", Icons.Rounded.Repeat, spec) }
     item { ButtonRow(settings, Button.Menu, "Playback menu", Icons.Rounded.MoreHoriz, spec) }
     item { ButtonRow(settings, Button.Continue, "Continue on phone", Icons.Rounded.PhoneAndroid, spec) }
-    item { Note("What is off here is still in the playback menu.") }
+    item { Note("What is off here is still in the playback menu. Favorite, shuffle and repeat aren't there for your other devices.") }
     item { ListSubHeader(Modifier.transformedHeight(this, spec)) { Text("While lyrics play") } }
     item {
         ListRow("Keep screen on", { settings.lyricsAwake = !settings.lyricsAwake }, spec, if (settings.lyricsAwake) "On" else "Off", selected = settings.lyricsAwake) {
@@ -260,6 +265,27 @@ private fun TransformingLazyColumnItemScope.SwipeRow(title: String, chosen: Swip
     ListRow(title, { choose(Swipe.entries[(chosen.ordinal + 1) % Swipe.entries.size]) }, spec, name) { Icon(icon, null, Modifier.size(24.dp)) }
 }
 
+/** How a toggle looks: in the menu as Wear draws it, on the player as plain as the buttons beside it until it is on. */
+class ToggleLook(val modifier: Modifier, val glyph: Dp)
+
 @Composable
-private fun Toggle(on: Boolean, icon: ImageVector, label: String, enabled: Boolean = true, change: (Boolean) -> Unit) =
-    IconToggleButton(on, change, enabled = enabled) { Icon(icon, label) }
+internal fun FavoriteToggle(model: RemoteModel, playback: Playback, look: ToggleLook? = null) =
+    Toggle(playback.favorite, if (playback.favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favorite", look, playback.uri != null && !playback.live) { model.favorite() }
+
+@Composable
+internal fun ShuffleToggle(model: RemoteModel, playback: Playback, look: ToggleLook? = null) =
+    Toggle(playback.shuffle, Icons.Rounded.Shuffle, "Shuffle", look) { model.shuffle(it) }
+
+@Composable
+internal fun RepeatToggle(model: RemoteModel, playback: Playback, look: ToggleLook? = null) =
+    Toggle(playback.repeat != Repeat.Off, if (playback.repeat == Repeat.One) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat", look) {
+        model.repeat(when (playback.repeat) { Repeat.Off -> Repeat.All; Repeat.All -> Repeat.One; Repeat.One -> Repeat.Off })
+    }
+
+@Composable
+private fun Toggle(on: Boolean, icon: ImageVector, label: String, look: ToggleLook?, enabled: Boolean = true, change: (Boolean) -> Unit) =
+    if (look == null) IconToggleButton(on, change, enabled = enabled) { Icon(icon, label) }
+    else IconToggleButton(on, change, look.modifier, enabled, colors = IconToggleButtonDefaults.colors(
+        checkedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f), checkedContentColor = MaterialTheme.colorScheme.primary,
+        uncheckedContainerColor = Color.Transparent, uncheckedContentColor = MaterialTheme.colorScheme.onSurface,
+        disabledUncheckedContainerColor = Color.Transparent)) { Icon(icon, label, Modifier.size(look.glyph)) }
