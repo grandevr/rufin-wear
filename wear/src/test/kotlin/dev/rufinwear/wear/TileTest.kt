@@ -102,6 +102,26 @@ class TileTest {
         assertEquals(listOf<Request>(Request.Play(Playable.Page(Node.Album(1)))), asked)
     }
 
+    @Test fun `an album and a playlist with the same number are not taken for each other`() = kotlinx.coroutines.runBlocking {
+        val tile = Robolectric.buildService(FavoritesTile::class.java).create().get()
+        val pins = Pins(ApplicationProvider.getApplicationContext())
+        val same = listOf(Node.Album(1), Node.Playlist(1), Node.Artist(1), Node.Genre(1))
+        for (node in same) pins.add(Row("$node", "$node", open = node, play = Playable.Page(node)), node.toString().encodeToByteArray())
+        val ids = pins.rows.map { tile.run { it.id } }
+        assertEquals("each has its own button and cover", same.size, ids.toSet().size)
+        assertEquals(ids.toSet(), tile.resources(pins).idToImageMapping.keys)
+        for ((index, node) in same.withIndex()) {
+            assertEquals("$node", pins.coverOf(pins.rows[index])!!.decodeToString())
+            var asked: Request? = null
+            val link = object : PhoneLink {
+                override suspend fun ask(request: Request): Reply { asked = request; return Reply.Done }
+                override suspend fun openOnPhone() = Unit
+            }
+            tile.start(link, pins.rows, ids[index])
+            assertEquals(Request.Play(Playable.Page(node)), asked)
+        }
+    }
+
     @Test fun `it asks again when the song ends, and seldom while nothing plays`() {
         fun song(status: Status, at: Long, loading: Boolean = false) = service.freshFor(Playback(status, "Song", positionMs = at, durationMs = 200_000, loading = loading))
         assertEquals(101_000L, song(Status.Playing, 100_000))

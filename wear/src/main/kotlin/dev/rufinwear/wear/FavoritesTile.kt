@@ -109,7 +109,8 @@ class FavoritesTile : TileService() {
         }
     }.build()
 
-    internal val Row.id get() = "pin${play.hashCode()}"
+    /** By the text, which names what it is: an album and a playlist with the same number have the same hash code. */
+    internal val Row.id get() = "pin${play.toString().hashCode()}"
     private fun version(pins: Pins) = pins.rows.joinToString { it.id }.hashCode().toString()
 
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
