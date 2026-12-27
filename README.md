@@ -4,7 +4,7 @@
 
 Control [Rufin](https://github.com/rufin-app/rufin) from your Wear OS watch.
 
-![The player, the lyrics, an album, and another device being controlled](docs/screens.png)
+![The player, the lyrics, the library, an album, the queue, music saved on the watch, another device being controlled, and the playback menu](docs/screens.png)
 
 - Play, pause, skip and change the volume with the crown
 - Follow the lyrics, line by line or word by word
