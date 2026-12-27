@@ -93,10 +93,20 @@ import dev.rufinwear.wear.RemoteModel
 import dev.rufinwear.wear.time
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+
+/** Six buttons or more side by side along the lower edge of a round screen of [size], the smaller the more there are. */
+private class Rim(size: Dp, private val count: Int) {
+    val way = size * when (count) { 6 -> 0.165f; 7 -> 0.155f; else -> 0.145f }
+    private val radius = size / 2 - 2.dp - way / 2
+    private val step = 2 * asin(way / 2 / radius)
+    /** How far the button at [index] is from the middle of the screen. The lowest stay clear of the dots that tell the page. */
+    fun at(index: Int): Pair<Dp, Dp> = (step * (index - (count - 1) / 2f)).let { radius * sin(it) to (radius - 6.dp) * cos(it) }
+}
 
 /** Where the player's buttons lead. */
 class PlayerActions(val queue: () -> Unit, val lyrics: () -> Unit, val volume: () -> Unit, val devices: () -> Unit, val more: () -> Unit, val up: () -> Unit,
@@ -152,6 +162,22 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
         val width = maxWidth
         val large = width >= 225.dp
         if (cover != null && !ambient) Backdrop(cover)
+        val settings = model.settings
+        // Those only the phone offers, or the watch for its own music.
+        val own = peer == null
+        val ways = buildList<@Composable (Modifier, Dp) -> Unit> {
+            if (own && !remote.onWatch && settings.shows(Button.Favorite)) add { at, glyph -> FavoriteToggle(model, playback, ToggleLook(at, glyph)) }
+            if (settings.shows(Button.Devices)) add { at, glyph -> Way(Icons.Rounded.Devices, "Devices", at, glyph, peer != null || remote.onWatch || playback.castingTo != null, actions.devices) }
+            if (settings.shows(Button.Lyrics)) add { at, glyph -> Way(Icons.Rounded.Lyrics, "Lyrics", at, glyph * 0.875f, onClick = actions.lyrics) }
+            if (settings.shows(Button.Volume)) add { at, glyph -> Way(Icons.AutoMirrored.Rounded.VolumeUp, "Set volume", at, glyph, onClick = actions.volume) }
+            if (peer != null) { if (settings.shows(Button.Continue)) add { at, glyph -> Way(Icons.Rounded.PhoneAndroid, "Continue on phone", at, glyph) { model.continueHere(peer.id) } } }
+            else if (settings.shows(Button.Queue)) add { at, glyph -> Way(Icons.AutoMirrored.Rounded.QueueMusic, "Queue", at, glyph, onClick = actions.queue) }
+            if (own && settings.shows(Button.Shuffle)) add { at, glyph -> ShuffleToggle(model, playback, ToggleLook(at, glyph)) }
+            if (own && settings.shows(Button.Repeat)) add { at, glyph -> RepeatToggle(model, playback, ToggleLook(at, glyph)) }
+            if (settings.shows(Button.Menu)) add { at, glyph -> Way(Icons.Rounded.MoreHoriz, "More", at, glyph, onClick = actions.more) }
+        }
+        // More than five don't fit in a row, so they follow the edge, and what is above them moves closer together.
+        val rim = if (ways.size > 5) Rim(minOf(width, height), ways.size) else null
         if (playback.status == Status.Stopped && playback.title.isEmpty()) {
             Nothing(peer?.name, actions)
         } else Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -164,12 +190,12 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
             Text(playback.artist, Modifier.padding(horizontal = width * 0.13f), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             // Clear of the artist above and the time below, however little room is left.
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = if (large) 6.dp else 4.dp, bottom = if (large) 3.dp else 2.dp), Alignment.Center) {
+            BoxWithConstraints(Modifier.weight(1f, fill = rim == null).fillMaxWidth().padding(top = if (large) 6.dp else 4.dp, bottom = if (large) 3.dp else 2.dp), Alignment.Center) {
                 // The ring stays round when the lines around it leave it less than it would take.
-                val ring = minOf(if (large) 88.dp else 76.dp, maxHeight)
+                val ring = minOf(if (rim != null) { if (large) 78.dp else 64.dp } else if (large) 88.dp else 76.dp, maxHeight)
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(if (large) 8.dp else 4.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
                 val seekable = !ambient && (peer != null || playback.canSeek)
-                val side = if (large) 54.dp else 48.dp
+                val side = if (rim != null) { if (large) 46.dp else 40.dp } else if (large) 54.dp else 48.dp
                 Side(Icons.Rounded.SkipPrevious, "Previous", side, ambient, model::previous, "Back $seconds seconds", { model.skip(false) }.takeIf { seekable })
                 PlayButton(model, remote, position, ring, ambient, sought)
                 Side(Icons.Rounded.SkipNext, "Next", side, ambient, model::next, "Forward $seconds seconds", { model.skip(true) }.takeIf { seekable })
@@ -180,20 +206,11 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
             // An always-on screen is drawn once a minute, too seldom for a time.
             val timed = !ambient && playback.durationMs > 0 && !playback.live
             Where(position, sought, playback.durationMs.takeIf { timed }, where, Modifier.padding(horizontal = if (large) 52.dp else 46.dp))
-            // Along the round edge, so four fit.
-            val settings = model.settings
-            val ways = buildList<@Composable (Modifier) -> Unit> {
-                if (settings.shows(Button.Devices)) add { Way(Icons.Rounded.Devices, "Devices", it, peer != null || remote.onWatch || playback.castingTo != null, onClick = actions.devices) }
-                if (settings.shows(Button.Lyrics)) add { Way(Icons.Rounded.Lyrics, "Lyrics", it, glyph = 21.dp, onClick = actions.lyrics) }
-                if (settings.shows(Button.Volume)) add { Way(Icons.AutoMirrored.Rounded.VolumeUp, "Set volume", it, onClick = actions.volume) }
-                if (peer != null) { if (settings.shows(Button.Continue)) add { Way(Icons.Rounded.PhoneAndroid, "Continue on phone", it) { model.continueHere(peer.id) } } }
-                else if (settings.shows(Button.Queue)) add { Way(Icons.AutoMirrored.Rounded.QueueMusic, "Queue", it, onClick = actions.queue) }
-                if (settings.shows(Button.Menu)) add { Way(Icons.Rounded.MoreHoriz, "More", it, onClick = actions.more) }
-            }
+            if (rim != null) Spacer(Modifier.height(rim.way + 8.dp))
             // Five only fit a little smaller, and further up the sides.
             val many = ways.size > 4
             val way = if (large) { if (many) 40.dp else 46.dp } else { if (many) 34.dp else 40.dp }
-            Row(Modifier.alpha(if (ambient) 0f else 1f).padding(bottom = height * 0.058f).height(way)) {
+            if (rim == null) Row(Modifier.alpha(if (ambient) 0f else 1f).padding(bottom = height * 0.058f).height(way)) {
                 ways.forEachIndexed { index, button ->
                     val fromEnd = minOf(index, ways.lastIndex - index)
                     val rise = when {
@@ -202,14 +219,17 @@ fun PlayerPage(model: RemoteModel, remote: Remote, cover: ImageBitmap?, ambient:
                         fromEnd == 1 && many -> 4.dp
                         else -> 0.dp
                     }
-                    button(Modifier.offset(y = -rise).size(way))
+                    button(Modifier.offset(y = -rise).size(way), 24.dp)
                 }
             }
+        }
+        if (rim != null && !(playback.status == Status.Stopped && playback.title.isEmpty())) Box(Modifier.fillMaxSize().alpha(if (ambient) 0f else 1f), Alignment.Center) {
+            ways.forEachIndexed { index, button -> rim.at(index).let { (x, y) -> button(Modifier.offset(x, y).size(rim.way), rim.way * 0.64f) } }
         }
         // Which ways a swipe up or down leads; the dots below tell of those to the sides.
         if (!ambient) {
             Hint(Icons.Rounded.KeyboardArrowDown, Modifier.align(Alignment.TopCenter).padding(top = height * 0.09f))
-            Hint(Icons.Rounded.KeyboardArrowUp, Modifier.align(Alignment.BottomCenter).padding(bottom = height * 0.045f))
+            if (rim == null) Hint(Icons.Rounded.KeyboardArrowUp, Modifier.align(Alignment.BottomCenter).padding(bottom = height * 0.045f))
         }
         AnimatedVisibility(volumeVisible && !ambient, enter = fadeIn(), exit = fadeOut()) { VolumeArc(playback.volume) }
     }
@@ -296,7 +316,7 @@ private fun Hint(icon: ImageVector, modifier: Modifier) =
     Icon(icon, null, modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
-private fun Way(icon: ImageVector, label: String, modifier: Modifier, active: Boolean = false, glyph: Dp = 24.dp, onClick: () -> Unit) =
+private fun Way(icon: ImageVector, label: String, modifier: Modifier, glyph: Dp, active: Boolean = false, onClick: () -> Unit) =
     IconButton(onClick, modifier) {
         Icon(icon, label, Modifier.size(glyph), tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
     }

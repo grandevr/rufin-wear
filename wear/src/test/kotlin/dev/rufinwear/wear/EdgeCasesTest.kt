@@ -341,7 +341,7 @@ class EdgeCasesTest {
     }
 
     private fun awaitShown(text: String) = ui.waitUntil(5_000) { Thread.sleep(20); ui.waitForIdle(); ui.onAllNodes(hasContentDescription(text)).fetchSemanticsNodes().isNotEmpty() }
-    private fun buttons() = listOf("Devices", "Lyrics", "Set volume", "Queue", "More").filter { ui.onAllNodes(hasContentDescription(it)).fetchSemanticsNodes().isNotEmpty() }
+    private fun buttons() = listOf("Favorite", "Devices", "Lyrics", "Set volume", "Queue", "Shuffle", "Repeat", "More").filter { ui.onAllNodes(hasContentDescription(it)).fetchSemanticsNodes().isNotEmpty() }
 
     @Test fun `the player says where the song is, and another device's says only where it sounds`() {
         val phone = Phone()
@@ -355,9 +355,9 @@ class EdgeCasesTest {
         assertEquals(0, ui.onAllNodes(hasText("/", substring = true)).fetchSemanticsNodes().size)
     }
 
-    @Test fun `lyrics and queue have no button at first, and any button can be turned on or off`() {
+    @Test fun `shuffle has a button at first, lyrics and queue have none, and any button can be turned on or off`() {
         show(Phone())
-        assertEquals(listOf("Devices", "Set volume", "More"), buttons())
+        assertEquals(listOf("Devices", "Set volume", "Shuffle", "More"), buttons())
         java.io.File("build/screens").mkdirs()
         picture().let { java.io.File("build/screens/default-228.png").outputStream().use { out -> Bitmap.createBitmap(it, 456, 456, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, out) } }
         val settings = Settings(RuntimeEnvironment.getApplication())
@@ -371,7 +371,17 @@ class EdgeCasesTest {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit().putBoolean("hide-icons", true).putString("swipe-up", "Devices").commit()
         val settings = Settings(app)
-        assertEquals(listOf(dev.rufinwear.wear.Button.Volume, dev.rufinwear.wear.Button.Continue), dev.rufinwear.wear.Button.entries.filter(settings::shows))
+        assertEquals(listOf(dev.rufinwear.wear.Button.Volume, dev.rufinwear.wear.Button.Continue, dev.rufinwear.wear.Button.Shuffle), dev.rufinwear.wear.Button.entries.filter(settings::shows))
+    }
+
+    @Test fun `buttons chosen before there were more stay, and the new ones start as for everyone`() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit().putStringSet("hidden-buttons", setOf("Volume")).commit()
+        val settings = Settings(app)
+        fun hidden(settings: Settings) = dev.rufinwear.wear.Button.entries.filterNot(settings::shows).map { it.name }
+        assertEquals(listOf("Volume", "Favorite", "Repeat"), hidden(settings))
+        settings.show(dev.rufinwear.wear.Button.Favorite, true); settings.show(dev.rufinwear.wear.Button.Shuffle, false)
+        assertEquals("after a restart", listOf("Volume", "Shuffle", "Repeat"), hidden(Settings(app)))
     }
 
     @Test fun `the volume bar takes a tap and a drag`() {
