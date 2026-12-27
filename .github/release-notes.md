@@ -1,13 +1,7 @@
-**Rufin Wear is now 1.0.** Control Rufin from your watch, follow the lyrics, browse your library, and take your music with you without your phone.
+**Both apps are much smaller, and work as before.** The phone app went from 10.2 to 4.9 MB, and the watch app from 6.5 to 4.9 MB, so updating the watch takes less time too.
 
-### New
-
-- **Favorite, shuffle and repeat on the player.** Each has its own switch in the watch app's **Settings**, under **Buttons on the player**. Shuffle is on from the start; turn on the other two if you want them.
-- **Room for more buttons.** With six or more turned on, they follow the round edge of the screen, so all of them fit together with the song's time.
-
-These three are for music your phone or your watch plays. Your other Rufin Connect devices don't offer them, and music saved to the watch has no favorite button.
-
-If you come from 0.8.0, later versions also brought a favorites tile that doesn't mix up what you pinned, saving music from everywhere Rufin plays it, lyrics that keep up with the song and no longer keep the screen on after you leave them, a watch that doesn't get stuck on an old song, faster loading, less battery use, and installing that no longer gets stuck when the phone can't find your watch.
+- The watch app's **Settings** now show its version, at the bottom.
+- Installing the watch app from the phone app now needs Android 10 or later on the phone. On Android 8 and 9, install `rufin-wear-watch.apk` with a computer instead. Everything else still works there.
 
 Update both apps: the phone app first, then let it update the watch.
 

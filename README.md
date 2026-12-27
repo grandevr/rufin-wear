@@ -27,7 +27,7 @@ You need Rufin on your Android phone and a watch with Wear OS 3 or later.
 
 Then open Rufin Wear on your watch.
 
-You can also install the watch app with [Wear Installer 2](https://freepoc.org/wear-installer-2-help-page/) or `adb install`. Use the same version on both.
+Installing from the phone app needs Android 10 or later. You can also install the watch app with [Wear Installer 2](https://freepoc.org/wear-installer-2-help-page/) or `adb install`. Use the same version on both.
 
 ## Listen without your phone
 

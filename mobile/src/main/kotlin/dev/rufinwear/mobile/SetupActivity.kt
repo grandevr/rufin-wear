@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.result.contract.ActivityResultContracts
@@ -418,6 +419,11 @@ private fun InstallStep(watch: Watch, waiting: Boolean, install: Install, start:
     val updates = watch is Watch.Ready
     if (!needed && !opened && install == Install.Idle) {
         TextButton({ opened = true }) { Text(if (updates) "Reinstall or update the watch app" else "Install the watch app") }
+        return
+    }
+    // Wireless debugging speaks TLS 1.3, which Android has since version 10.
+    if (Build.VERSION.SDK_INT < 29) {
+        Step(if (updates) "Update the watch app" else "Install the watch app", "Doing this from your phone needs Android 10 or later. You can install rufin-wear-watch.apk from the Rufin Wear release page with a computer instead.")
         return
     }
     // What it asked for last stays on the screen while it works on it.

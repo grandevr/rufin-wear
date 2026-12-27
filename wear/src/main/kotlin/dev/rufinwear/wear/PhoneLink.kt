@@ -3,6 +3,7 @@ package dev.rufinwear.wear
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.concurrent.futures.await
 import androidx.core.content.edit
 import androidx.wear.remote.interactions.RemoteActivityHelper
 import com.google.android.gms.common.api.ApiException
@@ -16,7 +17,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
 

@@ -93,6 +93,8 @@ jobs:
           cp wear/build/outputs/apk/release/wear-release.apk release/rufin-wear-watch.apk
           for app in release/*.apk; do
             "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$app" | grep -q "SHA-256 digest: $SIGNER" || { echo "::error::$app is not signed with the release key"; exit 1; }
+            # Without this name in them the phone and the watch don't find each other, and shrinking the apps can drop it.
+            "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump resources "$app" | grep -c 'array/android_wear_capabilities' > /dev/null || { echo "::error::$app has lost its Wear capability"; exit 1; }
           done
       - name: Publish
         env:
