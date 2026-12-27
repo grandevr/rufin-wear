@@ -18,7 +18,6 @@ media3 = "1.11.2"
 [libraries]
 coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
-coroutines-guava = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-guava", version.ref = "coroutines" }
 coroutines-play = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-play-services", version.ref = "coroutines" }
 serialization-cbor = { module = "org.jetbrains.kotlinx:kotlinx-serialization-cbor", version.ref = "serialization" }
 serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
@@ -49,7 +48,6 @@ media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
 work = { module = "androidx.work:work-runtime", version = "2.12.0" }
 kadb = { module = "com.flyfishxu:kadb", version.ref = "kadb" }
 kadb-mdns = { module = "com.flyfishxu:kadb-mdns", version = "2.1.4" }
-conscrypt = { module = "org.conscrypt:conscrypt-android", version = "2.5.3" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 junit = { module = "junit:junit", version = "4.13.2" }
 

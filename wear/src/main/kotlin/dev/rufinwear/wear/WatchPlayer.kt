@@ -21,7 +21,21 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.FileDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.amr.AmrExtractor
+import androidx.media3.extractor.flac.FlacExtractor
+import androidx.media3.extractor.mkv.MatroskaExtractor
+import androidx.media3.extractor.mp3.Mp3Extractor
+import androidx.media3.extractor.mp4.FragmentedMp4Extractor
+import androidx.media3.extractor.mp4.Mp4Extractor
+import androidx.media3.extractor.ogg.OggExtractor
+import androidx.media3.extractor.ts.AdtsExtractor
+import androidx.media3.extractor.wav.WavExtractor
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -241,6 +255,11 @@ internal fun Playing.tells(other: Playback, now: Long): Boolean {
 /** Too little for the eye, in milliseconds. */
 private const val CLOSE = 200L
 
+/** For each kind of file a song comes in, tried in this order. */
+@OptIn(UnstableApi::class)
+internal fun songReaders(): Array<Extractor> = arrayOf(FlacExtractor(), WavExtractor(), FragmentedMp4Extractor(FragmentedMp4Extractor.FLAG_READ_MFRA_FOR_SEEK_MAP), Mp4Extractor(),
+    AmrExtractor(), OggExtractor(), MatroskaExtractor(), AdtsExtractor(), Mp3Extractor())
+
 /** Plays the songs that are saved on the watch, as the media app of the system's controls. */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -248,7 +267,10 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val player = ExoPlayer.Builder(this)
+        // Songs only: left to itself, the player brings along all it needs for video, subtitles and streams.
+        val player = ExoPlayer.Builder(this,
+            { handler, _, sound, _, _ -> arrayOf(MediaCodecAudioRenderer(this, MediaCodecSelector.DEFAULT, handler, sound)) },
+            ProgressiveMediaSource.Factory(FileDataSource.Factory(), ::songReaders))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)

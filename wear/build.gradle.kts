@@ -27,11 +27,15 @@ android {
             keyAlias = key.getProperty("keyAlias"); keyPassword = key.getProperty("keyPassword")
         }
     }
+    // The apps speak English only, so their libraries' words in other languages are dead weight.
+    androidResources { localeFilters += "en" }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    // Kotlin's are for reflection and debuggers, neither of which is in here.
+    packaging { resources.excludes += listOf("/META-INF/{AL2.0,LGPL2.1}", "**/*.kotlin_builtins", "DebugProbesKt.bin", "/play-services-*.properties") }
     buildTypes.getByName("release") {
         isMinifyEnabled = true
+        isShrinkResources = true
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         signingConfig = published ?: signingConfigs.getByName("debug")
     }
@@ -64,7 +68,6 @@ dependencies {
     implementation(libs.work)
     implementation(libs.coroutines.android)
     implementation(libs.coroutines.play)
-    implementation(libs.coroutines.guava)
     implementation(libs.play.wearable)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.icons)

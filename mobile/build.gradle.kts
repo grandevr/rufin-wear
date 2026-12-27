@@ -17,8 +17,6 @@ android {
         targetSdk = 36
         versionCode = setting("versionCode").toInt()
         versionName = setting("versionName")
-        // What phones have; Conscrypt brings a library for each.
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     // The published apps' key, which is not in the repository. Without it a build is signed with this computer's debug key.
     val published = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { file ->
@@ -28,12 +26,16 @@ android {
             keyAlias = key.getProperty("keyAlias"); keyPassword = key.getProperty("keyPassword")
         }
     }
+    // The apps speak English only, so their libraries' words in other languages are dead weight.
+    androidResources { localeFilters += "en" }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     testOptions.unitTests.isIncludeAndroidResources = true
-    packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}"; pickFirsts += "/META-INF/{LICENSE,NOTICE}.md" } }
+    // Kotlin's are for reflection and debuggers, neither of which is in here.
+    packaging { resources { excludes += listOf("/META-INF/{AL2.0,LGPL2.1}", "**/*.kotlin_builtins", "DebugProbesKt.bin", "/org/bouncycastle/**.properties", "/play-services-*.properties"); pickFirsts += "/META-INF/{LICENSE,NOTICE}.md" } }
     buildTypes.getByName("release") {
         isMinifyEnabled = true
+        isShrinkResources = true
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep.pro")
         signingConfig = published ?: signingConfigs.getByName("debug")
     }
@@ -61,7 +63,6 @@ dependencies {
     // Without its SPAKE2, whose place com.flyfish233.crypto.spake2 here takes.
     implementation(libs.kadb) { exclude(group = "com.github.Flyfish233") }
     implementation(libs.kadb.mdns)
-    implementation(libs.conscrypt)
     implementation(project(":relay"))
     implementation(libs.serialization.json)
     implementation(libs.okhttp)
@@ -79,6 +80,3 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.junit)
 }
-
-// Robolectric brings a Conscrypt for this computer, which the one for phones would hide.
-configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configureEach { exclude(group = "org.conscrypt", module = "conscrypt-android") }
